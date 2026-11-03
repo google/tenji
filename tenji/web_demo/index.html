@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <meta name="theme-color" content="#f5f7fa">
+    <title>Tenji — Japanese Text-to-Braille converter</title>
+    <link rel="icon" type="image/svg+xml" href="icon.svg">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="stylesheet" href="index.css">
+    <script defer src="tenji_wasm_wrapper.js"></script>
+    <script defer src="index_js.js"></script>
+  </head>
+  <body>
+    <header class="tenji-header">
+      <div class="tenji-column">
+        <div class="tenji-header__top">
+          <a href="./" class="tenji-brand">
+            <svg class="tenji-brand__logo" viewBox="0 0 120 120" aria-hidden="true">
+              <rect width="120" height="120" rx="26" fill="#1e3a8a"/>
+              <path fill="#ffffff" d="M39.4 54.5H80.4V66H39.4ZM43.9 82.7C45.1 88.9 45.8 96.9 45.8 101.6L56.6 100.3C56.6 95.5 55.5 87.7 54.1 81.7ZM62.4 82.8C65 88.6 67.6 96.4 68.5 101.2L79 98.5C77.9 93.7 74.9 86.2 72.2 80.6ZM80.6 82.3C84.8 88.3 89.7 96.4 91.6 101.6L102 97.6C99.8 92.3 94.6 84.5 90.2 78.8ZM29.3 79.5C26.7 86 22.4 93.2 18 97L27.9 101.9C32.6 97 37 89.3 39.6 82.1ZM29.1 44.5V75.9H91.4V44.5H65.1V36.1H97.3V26.1H65.1V18.1H54.2V44.5Z"/>
+            </svg>
+            <h1 class="tenji-brand__title">Tenji — Japanese Text-to-Braille converter</h1>
+          </a>
+          <nav class="tenji-header__nav" aria-label="External links">
+            <a href="https://github.com/google/tenji" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+            <a href="https://google.github.io/mecari/" target="_blank" rel="noopener noreferrer">Mecari Demo ↗</a>
+          </nav>
+        </div>
+        <p class="tenji-header__subtitle">
+          Tenji works offline and does not send your input text to any server.
+          Source and pre-trained models are on <a href="https://github.com/google/tenji" target="_blank" rel="noopener noreferrer">GitHub</a>.<br>
+          This is not an official Google product. Developed by <a href="https://github.com/glebm" target="_blank" rel="noopener noreferrer">Gleb Mazovetskiy</a>
+          with guidance from <a href="https://github.com/ji6czd" target="_blank" rel="noopener noreferrer">Masanori Kiriake</a>.
+        </p>
+      </div>
+    </header>
+
+    <div class="tenji-column">
+      <form id="input-form" class="tenji-composer" action="./" method="get">
+        <div class="tenji-composer__toolbar">
+          <fieldset class="tenji-mode-switcher">
+            <legend class="tenji-visually-hidden">Conversion mode</legend>
+            <label class="tenji-mode-pill">
+              <input type="radio" name="mode" value="ja_to_tenji" checked>
+              <span data-text="Japanese → Tenji">Japanese → Tenji</span>
+            </label>
+            <label class="tenji-mode-pill">
+              <input type="radio" name="mode" value="kana_to_tenji">
+              <span data-text="Kana → Tenji">Kana → Tenji</span>
+            </label>
+            <label class="tenji-mode-pill">
+              <input type="radio" name="mode" value="tenji_to_kana">
+              <span data-text="Tenji → Hiragana">Tenji → Hiragana</span>
+            </label>
+          </fieldset>
+          <button type="button" id="mode-help-btn" class="tenji-help-btn"
+                  aria-label="About conversion modes" aria-haspopup="dialog"
+                  title="About conversion modes">
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4"/>
+              <path d="M6.35 6.15a1.75 1.75 0 0 1 3.35.68c0 1.05-1.45 1.32-1.65 2.12"
+                    stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+              <circle cx="8" cy="11.45" r="0.8" fill="currentColor"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="tenji-composer__editor">
+          <div class="tenji-composer__editor-header">
+            <label for="input-form-text" id="input-form-label" class="tenji-composer__label">Input</label>
+            <button type="button" id="clear-input-btn" class="tenji-clear-btn" aria-label="Clear input text">Clear</button>
+          </div>
+          <textarea id="input-form-text" name="input" rows="2" autofocus
+                    placeholder="日本語のテキストを入力してください…">３月１日は朝からよく晴れている。</textarea>
+        </div>
+
+        <div class="tenji-composer__footer">
+          <progress id="loading-progress-bar" class="tenji-progress-bar"></progress>
+          <div id="loading-indicator" class="tenji-status-row" role="status" aria-live="polite">
+            <span id="loading-status-dot" class="tenji-status-dot is-loading" aria-hidden="true"></span>
+            <span id="loading-status-text" class="tenji-status-text">Loading Tenji WebAssembly runtime…</span>
+            <span id="active-mode-badge" class="tenji-model-badge">mecari_tenji + ja_tenji_whitespace</span>
+          </div>
+        </div>
+
+        <button class="tenji-visually-hidden" type="submit">Convert</button>
+      </form>
+
+      <div id="error-banner" class="tenji-error tenji-hidden" role="alert"></div>
+    </div>
+
+    <main id="result" class="tenji-results">
+      <div class="tenji-column tenji-results__narrow">
+        <section id="output-section" class="tenji-card tenji-hidden" aria-label="Output">
+          <div id="output-toolbar" class="tenji-card__header tenji-output-toolbar">
+            <div class="tenji-output-toolbar__primary">
+              <h2 id="output-card-title" class="tenji-card__title">Output</h2>
+              <div class="tenji-toolbar-controls">
+                <span id="fine-align-tooltip-anchor" class="tenji-tooltip-anchor">
+                  <label id="fine-align-control" class="tenji-toolbar-toggle">
+                    <input type="checkbox" id="fine-align-checkbox"
+                           aria-describedby="fine-align-tooltip" checked>
+                    <span>Fine-grained alignment</span>
+                  </label>
+                  <span id="fine-align-tooltip" role="tooltip" class="tenji-tooltip">
+                    Align kanji to individual Braille syllables when possible (e.g. 東 → ⠞⠒, 京 → ⠈⠪⠒)
+                  </span>
+                </span>
+
+                <span id="show-kana-tooltip-anchor" class="tenji-tooltip-anchor">
+                  <label id="show-kana-control" class="tenji-toolbar-toggle">
+                    <input type="checkbox" id="show-kana-checkbox"
+                           aria-describedby="show-kana-tooltip" checked>
+                    <span>Show kana</span>
+                  </label>
+                  <span id="show-kana-tooltip" role="tooltip" class="tenji-tooltip">
+                    Display intermediate spaced kana (分かち書き) between Japanese text and Braille
+                  </span>
+                </span>
+
+                <span id="highlight-spaces-tooltip-anchor" class="tenji-tooltip-anchor">
+                  <label id="highlight-spaces-control" class="tenji-toolbar-toggle">
+                    <input type="checkbox" id="highlight-spaces-checkbox"
+                           aria-describedby="highlight-spaces-tooltip">
+                    <span>Highlight spaces</span>
+                  </label>
+                  <span id="highlight-spaces-tooltip" role="tooltip" class="tenji-tooltip">
+                    Show subtle markers on blank Braille cells (U+2800) and word-boundary spaces
+                  </span>
+                </span>
+
+                <button type="button" id="copy-output-btn" class="tenji-copy-btn"
+                        aria-label="Copy output">
+                  Copy
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="output-body" class="tenji-output-body">
+            <div id="primary-output" class="tenji-primary-display is-braille" lang="ja"></div>
+            <p id="output-note" class="tenji-output-note tenji-hidden"></p>
+
+            <div id="spaced-kana-row" class="tenji-align-row">
+              <div class="tenji-align-row__header">
+                <span class="tenji-align-row__label">Spaced kana</span>
+                <button type="button" id="copy-kana-btn" class="tenji-mini-copy-btn" aria-label="Copy spaced kana">Copy kana</button>
+              </div>
+              <div id="spaced-kana-output" class="tenji-align-track" lang="ja"></div>
+            </div>
+
+            <div id="source-align-row" class="tenji-align-row">
+              <div class="tenji-align-row__header">
+                <span id="source-align-label" class="tenji-align-row__label">Aligned input</span>
+                <span class="tenji-align-row__hint">Hover any character or Braille cell to inspect alignment</span>
+              </div>
+              <div id="source-align-output" class="tenji-align-track" lang="ja"></div>
+            </div>
+          </div>
+        </section>
+
+        <div id="internals-bar" class="tenji-internals-bar tenji-hidden">
+          <button type="button" id="internals-toggle-btn" class="tenji-internals-toggle"
+                  aria-expanded="false" aria-controls="internals-panel">
+            <span class="tenji-internals-toggle__lead">
+              <svg class="tenji-internals-toggle__icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="3.8" cy="10" r="2.1" stroke="currentColor" stroke-width="1.7"/>
+                <circle cx="10" cy="5" r="2.1" stroke="currentColor" stroke-width="1.7"/>
+                <circle cx="10" cy="15" r="2.1" stroke="currentColor" stroke-width="1.7"/>
+                <circle cx="16.2" cy="10" r="2.1" stroke="currentColor" stroke-width="1.7"/>
+                <path d="M5.6 8.8L8.2 6.2M5.6 11.2L8.2 13.8M11.8 6.2L14.4 8.8M11.8 13.8L14.4 11.2"
+                      stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+              </svg>
+              <span class="tenji-internals-toggle__text">
+                <span class="tenji-internals-toggle__title">Analysis Internals</span>
+                <span id="internals-summary" class="tenji-internals-toggle__summary">Input normalization, Mecari lattice &amp; whitespace decisions</span>
+              </span>
+            </span>
+            <span class="tenji-internals-toggle__cta">
+              <span id="internals-cta-label">Show internals</span>
+              <svg class="tenji-internals-toggle__chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <div id="internals-panel" class="tenji-internals-panel tenji-hidden">
+        <div class="tenji-column tenji-results__narrow">
+          <section id="normalization-section" class="tenji-card tenji-hidden" aria-label="Input Normalization">
+            <div class="tenji-card__header">
+              <h2 class="tenji-card__title">Input Normalization</h2>
+              <span class="tenji-card__subtitle">Characters rewritten before lattice construction</span>
+            </div>
+            <div id="normalization-output" class="tenji-norm-body"></div>
+          </section>
+        </div>
+
+        <section id="lattice-section" class="tenji-bleed-section tenji-hidden" aria-label="Mecari Lattice">
+          <div class="tenji-column tenji-bleed-section__header">
+            <h2 class="tenji-card__title">Mecari Lattice</h2>
+            <span class="tenji-card__subtitle">Joint tokenization &amp; Tenji pronunciation lattice</span>
+          </div>
+          <div class="tenji-bleed-section__viewport">
+            <div class="tenji-lattice-card">
+              <subako-nlp-text-lattice id="mecari-lattice"></subako-nlp-text-lattice>
+            </div>
+          </div>
+        </section>
+
+        <div class="tenji-column tenji-results__narrow">
+          <section id="whitespace-section" class="tenji-card tenji-hidden" aria-label="Whitespace Insertion">
+            <div class="tenji-card__header">
+              <h2 class="tenji-card__title">Whitespace Insertion</h2>
+              <span id="whitespace-subtitle" class="tenji-card__subtitle">MaxEnt boundary classifier decisions</span>
+            </div>
+            <div id="whitespace-output" class="tenji-ws-body"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <dialog id="mode-help-dialog" class="tenji-dialog" aria-labelledby="mode-help-title">
+      <div class="tenji-dialog__header">
+        <h2 id="mode-help-title" class="tenji-dialog__title">About conversion modes</h2>
+        <button type="button" id="mode-help-close-btn" class="tenji-dialog__close" aria-label="Close">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div class="tenji-dialog__body">
+        <p class="tenji-dialog__text">
+          Japanese Braille (点字, <em>Tenji</em>) is phonemic and separates words and clauses with blank Braille space cells (<code class="is-braille">⠀</code>, U+2800).
+        </p>
+        <div class="tenji-dialog__table-wrap">
+          <table class="tenji-help-table">
+            <thead>
+              <tr>
+                <th scope="col">Mode</th>
+                <th scope="col">Pipeline</th>
+                <th scope="col">Models needed</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Japanese → Tenji</td>
+                <td>Kanji/Kana → Spaced Kana → Braille</td>
+                <td><code>mecari_tenji</code> + <code>ja_tenji_whitespace</code></td>
+              </tr>
+              <tr>
+                <td>Kana → Tenji</td>
+                <td>Spaced Kana → Braille</td>
+                <td>None <span class="tenji-help-table__note">(embedded rules)</span></td>
+              </tr>
+              <tr>
+                <td>Tenji → Hiragana</td>
+                <td>Braille → Hiragana &amp; ASCII</td>
+                <td>None <span class="tenji-help-table__note">(embedded rules)</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="tenji-dialog__text">
+          In <strong>Japanese → Tenji</strong> mode, Mecari predicts Tenji-specific readings (e.g. <span lang="ja">東京 → とーきょー</span>, <span lang="ja">平成 → へいせい</span>, particles <span lang="ja">は → わ</span>, <span lang="ja">へ → え</span>), a maximum-entropy classifier inserts word-boundary spaces, and rule tables emit Unicode Braille cells including number (<code class="is-braille">⠼</code>) and Latin (<code class="is-braille">⠰</code> / <code class="is-braille">⠦…⠴</code>) indicators.
+        </p>
+      </div>
+    </dialog>
+  </body>
+</html>

@@ -1,0 +1,139 @@
+# Copyright 2026 Google LLC.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Deploy Web Demo to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  release:
+    types:
+      - published
+      - edited
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-wasm:
+    name: Build WebAssembly demo
+    runs-on: ubuntu-24.04
+    container:
+      image: gcr.io/google.com/absl-177019/oss-linux-latest@sha256:fd9e2ce179533e027466d47157a7581aec99de5a72b46ac43165a5d58855d3ba
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Pin Bazel version
+        run: |
+          echo "USE_BAZEL_VERSION=9.x" >> "$GITHUB_ENV"
+          echo "9.x" >> .bazelversion
+
+      - name: Set up Bazel
+        uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # 0.19.0
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}-opt-${{ hashFiles('.bazelrc', 'MODULE.bazel') }}
+          external-cache: true
+          repository-cache: true
+
+      - name: Build and stage static demo files
+        run: |
+          ./tenji/web_demo/build_and_copy_to.sh _site_static
+          for f in .nojekyll index.html index.css index_js.js sw.js \
+              manifest.webmanifest icon.svg icon-192.png icon-512.png \
+              icon-maskable-512.png apple-touch-icon.png \
+              tenji_wasm_wrapper.js tenji_wasm_wrapper.wasm; do
+            test -f "_site_static/${f}"
+          done
+
+      - name: Upload built static demo files
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: web-demo-static
+          path: _site_static/
+          include-hidden-files: true
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build-wasm
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download built static demo files
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: web-demo-static
+          path: _site
+
+      - name: Download models from latest GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          MECARI_REPO: google/mecari
+        run: |
+          touch _site/.nojekyll
+          mkdir -p _site/models
+          if gh release view --repo "${REPO}" --json assets --jq '.assets[].name' 2>/dev/null | grep -q '^ja_tenji_whitespace\.bin'; then
+            gh release download --repo "${REPO}" \
+              --pattern 'ja_tenji_whitespace.bin*' \
+              --dir _site/models \
+              --clobber
+          else
+            echo "No ja_tenji_whitespace.bin asset found in latest ${REPO} release; skipping."
+          fi
+          mecari_assets="$(gh release view --repo "${MECARI_REPO}" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+          if printf '%s\n' "${mecari_assets}" | grep -q '^mecari_tenji\.bin'; then
+            gh release download --repo "${MECARI_REPO}" \
+              --pattern 'mecari_tenji.bin*' \
+              --dir _site/models \
+              --clobber
+          else
+            echo "No mecari_tenji.bin* asset found in latest ${MECARI_REPO} release; skipping."
+          fi
+          if printf '%s\n' "${mecari_assets}" | grep -q '^mecari_pron_aligner\.bin'; then
+            gh release download --repo "${MECARI_REPO}" \
+              --pattern 'mecari_pron_aligner.bin*' \
+              --dir _site/models \
+              --clobber
+          else
+            echo "No mecari_pron_aligner.bin* asset found in latest ${MECARI_REPO} release; skipping."
+          fi
+
+      - name: Configure Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

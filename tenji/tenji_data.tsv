@@ -1,0 +1,574 @@
+Text	Braille	Flags	Comment
+ 	␣	AllowedInLatinSpan	␣ are replaced with U+2800 Braille space
+　	␣	AllowedInLatinSpan	U+3000 full-width space to U+2800 Braille space
+_	⠐⠤	AllowedInLatinSpan
+-	⠤	AllowedInLatinSpan
+—	⠒⠒
+〜	⠐⠉	AllowedInLatinSpan	U+301C WAVE DASH
+・	⠐␣		U+30FB KATAKANA MIDDLE DOT
+,	⠰	AllowedInLatinSpan
+、	⠰␣
+;	⠆	AllowedInLatinSpan,LatinContextOnly	ambiguous with ゐ
+:	⠒	AllowedInLatinSpan
+!	⠖	AllowedInLatinSpan,TwoSpacesAfterInJapaneseContext
+！	⠖␣␣
+?	⠢	AllowedInLatinSpan,TwoSpacesAfterInJapaneseContext
+？	⠢␣␣
+.	⠲	AllowedInLatinSpan,TwoSpacesAfterInJapaneseContext
+…	⠂⠂⠂␣	AllowedInLatinSpan	U+2026 HORIZONTAL ELLIPSIS
+。	⠲␣␣
+·	⠐	SpaceAfterInJapaneseContext	U+00B7 MIDDLE DOT
+'	⠄	AllowedInLatinSpan	U+0027 APOSTROPHE
+’	⠄	AllowedInLatinSpan	U+2019 RIGHT SINGLE QUOTATION MARK
+"	⠄	AllowedInLatinSpan	U+0022 QUOTATION MARK
+“	⠄	AllowedInLatinSpan	U+201C LEFT DOUBLE QUOTATION MARK
+”	⠄	AllowedInLatinSpan	U+201D RIGHT DOUBLE QUOTATION MARK
+„	⠄	AllowedInLatinSpan	U+201E DOUBLE LOW-9 QUOTATION MARK
+‟	⠄	AllowedInLatinSpan	U+201F DOUBLE HIGH-REVERSED-9 QUOTATION MARK
+(	⠶
+（	⠶
+)	⠶
+）	⠶
+「	⠤
+」	⠤
+@	⠪	AllowedInLatinSpan
+＠	⠪	AllowedInLatinSpan
+/	⠌	AllowedInLatinSpan,AllowedInLatinWord
+／	⠌	AllowedInLatinSpan,AllowedInLatinWord
+#	⠩	AllowedInLatinSpan,LatinContextOnly	ambiguous with く
+＃	⠩	AllowedInLatinSpan,LatinContextOnly	ambiguous with く
+′	⠄	AllowedInLatinSpan	U+2032 PRIME
+″	⠄	AllowedInLatinSpan	U+2033 DOUBLE PRIME
+←	⠪⠒⠒␣
+→	⠒⠒⠕␣
+⇔	⠪⠒⠒⠕␣
++	⠢
+÷	⠌⠌
+×	⠡
+<	⠔⠔
+=	⠒⠒
+>	⠢⠢
+~	⠐⠉	AllowedInLatinSpan
+～	⠐⠉	AllowedInLatinSpan	U+FF5E FULLWIDTH TILDE
+⁄	⠌	AllowedInLatinSpan,AllowedInLatinWord	U+2044 FRACTION SLASH
+∶	⠒
+⋅	⠐	SpaceAfterInJapaneseContext	U+22C5 DOT OPERATOR
+➞	⠒⠒⠕␣
+➡	⠒⠒⠕␣
+⬅	⠪⠒⠒␣
+⮕	⠒⠒⠕␣
+⠀	⠀
+⠁	⠁
+⠂	⠂
+⠃	⠃
+⠄	⠄
+⠅	⠅
+⠆	⠆
+⠇	⠇
+⠈	⠈
+⠉	⠉
+⠊	⠊
+⠋	⠋
+⠌	⠌
+⠍	⠍
+⠎	⠎
+⠏	⠏
+⠐	⠐
+⠑	⠑
+⠒	⠒
+⠓	⠓
+⠔	⠔
+⠕	⠕
+⠖	⠖
+⠗	⠗
+⠘	⠘
+⠙	⠙
+⠚	⠚
+⠛	⠛
+⠜	⠜
+⠝	⠝
+⠞	⠞
+⠟	⠟
+⠠	⠠
+⠡	⠡
+⠢	⠢
+⠣	⠣
+⠤	⠤
+⠥	⠥
+⠦	⠦
+⠧	⠧
+⠨	⠨
+⠩	⠩
+⠪	⠪
+⠫	⠫
+⠬	⠬
+⠭	⠭
+⠮	⠮
+⠯	⠯
+⠰	⠰
+⠱	⠱
+⠲	⠲
+⠳	⠳
+⠴	⠴
+⠵	⠵
+⠶	⠶
+⠷	⠷
+⠸	⠸
+⠹	⠹
+⠺	⠺
+⠻	⠻
+⠼	⠼
+⠽	⠽
+⠾	⠾
+⠿	⠿
+ー	⠒
+0	⠚	Digit
+０	⠚	Digit
+₀	⠚	Digit,Subscript
+⁰	⠺	Digit,Superscript
+1	⠁	Digit
+１	⠁	Digit
+₁	⠁	Digit,Subscript
+¹	⠡	Digit,Superscript
+2	⠃	Digit
+２	⠃	Digit
+₂	⠃	Digit,Subscript
+²	⠣	Digit,Superscript
+3	⠉	Digit
+３	⠉	Digit
+₃	⠉	Digit,Subscript
+³	⠩	Digit,Superscript
+4	⠙	Digit
+４	⠙	Digit
+₄	⠙	Digit,Subscript
+⁴	⠹	Digit,Superscript
+5	⠑	Digit
+５	⠑	Digit
+₅	⠑	Digit,Subscript
+⁵	⠱	Digit,Superscript
+6	⠋	Digit
+６	⠋	Digit
+₆	⠋	Digit,Subscript
+⁶	⠫	Digit,Superscript
+7	⠛	Digit
+７	⠛	Digit
+₇	⠛	Digit,Subscript
+⁷	⠻	Digit,Superscript
+8	⠓	Digit
+８	⠓	Digit
+₈	⠓	Digit,Subscript
+⁸	⠳	Digit,Superscript
+9	⠊	Digit
+９	⠊	Digit
+₉	⠊	Digit,Subscript
+⁹	⠪	Digit,Superscript
+a	⠁	Latin
+ａ	⠁	Latin
+A	⠠⠁	Latin
+Ａ	⠠⠁	Latin
+Å	⠡	Latin	Angstrom sign (U+212B) is written without a capitalization marker
+b	⠃	Latin
+ｂ	⠃	Latin
+B	⠠⠃	Latin
+Ｂ	⠠⠃	Latin
+c	⠉	Latin
+ｃ	⠉	Latin
+C	⠠⠉	Latin
+Ｃ	⠠⠉	Latin
+d	⠙	Latin
+ｄ	⠙	Latin
+D	⠠⠙	Latin
+Ｄ	⠠⠙	Latin
+e	⠑	Latin
+ｅ	⠑	Latin
+E	⠠⠑	Latin
+Ｅ	⠠⠑	Latin
+f	⠋	Latin
+ｆ	⠋	Latin
+F	⠠⠋	Latin
+Ｆ	⠠⠋	Latin
+g	⠛	Latin
+ｇ	⠛	Latin
+G	⠠⠛	Latin
+Ｇ	⠠⠛	Latin
+h	⠓	Latin
+ｈ	⠓	Latin
+H	⠠⠓	Latin
+Ｈ	⠠⠓	Latin
+i	⠊	Latin
+ｉ	⠊	Latin
+I	⠠⠊	Latin
+Ｉ	⠠⠊	Latin
+j	⠚	Latin
+ｊ	⠚	Latin
+J	⠠⠚	Latin
+Ｊ	⠠⠚	Latin
+k	⠅	Latin
+ｋ	⠅	Latin
+K	⠠⠅	Latin
+Ｋ	⠠⠅	Latin
+l	⠇	Latin
+ｌ	⠇	Latin
+L	⠠⠇	Latin
+Ｌ	⠠⠇	Latin
+m	⠍	Latin
+ｍ	⠍	Latin
+M	⠠⠍	Latin
+Ｍ	⠠⠍	Latin
+n	⠝	Latin
+ｎ	⠝	Latin
+N	⠠⠝	Latin
+Ｎ	⠠⠝	Latin
+o	⠕	Latin
+ｏ	⠕	Latin
+O	⠠⠕	Latin
+Ｏ	⠠⠕	Latin
+p	⠏	Latin
+ｐ	⠏	Latin
+P	⠠⠏	Latin
+Ｐ	⠠⠏	Latin
+q	⠟	Latin
+ｑ	⠟	Latin
+Q	⠠⠟	Latin
+Ｑ	⠠⠟	Latin
+r	⠗	Latin
+ｒ	⠗	Latin
+R	⠠⠗	Latin
+Ｒ	⠠⠗	Latin
+s	⠎	Latin
+ｓ	⠎	Latin
+S	⠠⠎	Latin
+Ｓ	⠠⠎	Latin
+t	⠞	Latin
+ｔ	⠞	Latin
+T	⠠⠞	Latin
+Ｔ	⠠⠞	Latin
+U	⠠⠥	Latin
+Ｕ	⠠⠥	Latin
+u	⠥	Latin
+ｕ	⠥	Latin
+V	⠠⠧	Latin
+Ｖ	⠠⠧	Latin
+v	⠧	Latin
+ｖ	⠧	Latin
+W	⠠⠺	Latin
+Ｗ	⠠⠺	Latin
+w	⠺	Latin
+ｗ	⠺	Latin
+X	⠠⠭	Latin
+Ｘ	⠠⠭	Latin
+x	⠭	Latin
+ｘ	⠭	Latin
+Y	⠠⠽	Latin
+Ｙ	⠠⠽	Latin
+y	⠽	Latin
+ｙ	⠽	Latin
+Z	⠠⠵	Latin
+Ｚ	⠠⠵	Latin
+z	⠵	Latin
+ｚ	⠵	Latin
+μ	⠈⠍	Latin
+あ	⠁
+ア	⠁
+い	⠃
+イ	⠃
+いぇ	⠈⠋
+イェ	⠈⠋
+う	⠉
+ウ	⠉
+うぁ	⠐⠖
+ウァ	⠐⠖
+ゔぁ	⠲⠥
+ヴァ	⠲⠥
+うぃ	⠢⠃
+ウィ	⠢⠃
+ゔぃ	⠲⠧
+ヴィ	⠲⠧
+うぇ	⠢⠋
+ウェ	⠢⠋
+ゔぇ	⠲⠯
+ヴェ	⠲⠯
+うぉ	⠢⠊
+ウォ	⠢⠊
+ゔぉ	⠲⠮
+ヴォ	⠲⠮
+ゔゅ	⠸⠬
+ヴュ	⠸⠬
+ゔょ	⠸⠜
+ヴョ	⠸⠜
+え	⠋
+エ	⠋
+お	⠊
+オ	⠊
+が	⠐⠡
+ガ	⠐⠡
+か	⠡
+カ	⠡
+ぎ	⠐⠣
+ギ	⠐⠣
+き	⠣
+キ	⠣
+きぇ	⠈⠫
+キェ	⠈⠫
+きゃ	⠈⠡
+キャ	⠈⠡
+ぎゃ	⠘⠡
+ギャ	⠘⠡
+きゅ	⠈⠩
+キュ	⠈⠩
+ぎゅ	⠘⠩
+ギュ	⠘⠩
+きょ	⠈⠪
+キョ	⠈⠪
+ぎょ	⠘⠪
+ギョ	⠘⠪
+ぐ	⠐⠩
+グ	⠐⠩
+く	⠩
+ク	⠩
+くぁ	⠢⠡
+クァ	⠢⠡
+ぐぁ	⠲⠡
+グァ	⠲⠡
+くぃ	⠢⠣
+クィ	⠢⠣
+ぐぃ	⠲⠣
+グィ	⠲⠣
+くぇ	⠢⠫
+クェ	⠢⠫
+ぐぇ	⠲⠫
+グェ	⠲⠫
+くぉ	⠢⠪
+クォ	⠢⠪
+ぐぉ	⠲⠪
+グォ	⠲⠪
+げ	⠐⠫
+ゲ	⠐⠫
+け	⠫
+ケ	⠫
+ご	⠐⠪
+ゴ	⠐⠪
+こ	⠪
+コ	⠪
+ざ	⠐⠱
+ザ	⠐⠱
+さ	⠱
+サ	⠱
+じ	⠐⠳
+ジ	⠐⠳
+し	⠳
+シ	⠳
+しぇ	⠈⠻
+シェ	⠈⠻
+じぇ	⠘⠻
+ジェ	⠘⠻
+しゃ	⠈⠱
+シャ	⠈⠱
+じゃ	⠘⠱
+ジャ	⠘⠱
+しゅ	⠈⠹
+シュ	⠈⠹
+じゅ	⠘⠹
+ジュ	⠘⠹
+しょ	⠈⠺
+ショ	⠈⠺
+じょ	⠘⠺
+ジョ	⠘⠺
+ず	⠐⠹
+ズ	⠐⠹
+す	⠹
+ス	⠹
+すぃ	⠈⠳
+スィ	⠈⠳
+ぜ	⠐⠻
+ゼ	⠐⠻
+せ	⠻
+セ	⠻
+ぞ	⠐⠺
+ゾ	⠐⠺
+そ	⠺
+ソ	⠺
+だ	⠐⠕
+ダ	⠐⠕
+た	⠕
+タ	⠕
+ぢ	⠐⠗
+ヂ	⠐⠗
+ち	⠗
+チ	⠗
+ちぇ	⠈⠟
+チェ	⠈⠟
+ぢぇ	⠘⠟
+ヂェ	⠘⠟
+ちゃ	⠈⠕
+チャ	⠈⠕
+ぢゃ	⠘⠕
+ヂャ	⠘⠕
+ちゅ	⠈⠝
+チュ	⠈⠝
+ぢゅ	⠘⠝
+ヂュ	⠘⠝
+ちょ	⠈⠞
+チョ	⠈⠞
+ぢょ	⠘⠞
+ヂョ	⠘⠞
+っ	⠂
+ッ	⠂
+づ	⠐⠝
+ヅ	⠐⠝
+つ	⠝
+ツ	⠝
+つぁ	⠢⠕
+ツァ	⠢⠕
+つぃ	⠢⠗
+ツィ	⠢⠗
+つぇ	⠢⠟
+ツェ	⠢⠟
+つぉ	⠢⠞
+ツォ	⠢⠞
+で	⠐⠟
+デ	⠐⠟
+て	⠟
+テ	⠟
+てぃ	⠈⠗
+ティ	⠈⠗
+でぃ	⠘⠗
+ディ	⠘⠗
+てゅ	⠨⠝
+テュ	⠨⠝
+でゅ	⠸⠝
+デュ	⠸⠝
+ど	⠐⠞
+ド	⠐⠞
+と	⠞
+ト	⠞
+とぅ	⠢⠝
+トゥ	⠢⠝
+どぅ	⠲⠝
+ドゥ	⠲⠝
+な	⠅
+ナ	⠅
+に	⠇
+ニ	⠇
+にぇ	⠈⠏
+ニェ	⠈⠏
+にゃ	⠈⠅
+ニャ	⠈⠅
+にゅ	⠈⠍
+ニュ	⠈⠍
+にょ	⠈⠎
+ニョ	⠈⠎
+ぬ	⠍
+ヌ	⠍
+ね	⠏
+ネ	⠏
+の	⠎
+ノ	⠎
+ば	⠐⠥
+バ	⠐⠥
+ぱ	⠠⠥
+パ	⠠⠥
+は	⠥
+ハ	⠥
+び	⠐⠧
+ビ	⠐⠧
+ぴ	⠠⠧
+ピ	⠠⠧
+ひ	⠧
+ヒ	⠧
+ひゃ	⠈⠥
+ヒャ	⠈⠥
+びゃ	⠘⠥
+ビャ	⠘⠥
+ぴゃ	⠨⠥
+ピャ	⠨⠥
+ひゅ	⠈⠭
+ヒュ	⠈⠭
+びゅ	⠘⠭
+ビュ	⠘⠭
+ぴゅ	⠨⠭
+ピュ	⠨⠭
+ひょ	⠈⠮
+ヒョ	⠈⠮
+びょ	⠘⠮
+ビョ	⠘⠮
+ぴょ	⠨⠮
+ピョ	⠨⠮
+ぶ	⠐⠭
+ブ	⠐⠭
+ぷ	⠠⠭
+プ	⠠⠭
+ふ	⠭
+フ	⠭
+ふぁ	⠢⠥
+ファ	⠢⠥
+ふぃ	⠢⠧
+フィ	⠢⠧
+ふぇ	⠢⠯
+フェ	⠢⠯
+ふぉ	⠢⠮
+フォ	⠢⠮
+ふゅ	⠨⠬
+フュ	⠨⠬
+ふょ	⠨⠜
+フョ	⠨⠜
+べ	⠐⠯
+ベ	⠐⠯
+ぺ	⠠⠯
+ペ	⠠⠯
+へ	⠯
+ヘ	⠯
+ぼ	⠐⠮
+ボ	⠐⠮
+ぽ	⠠⠮
+ポ	⠠⠮
+ほ	⠮
+ホ	⠮
+ま	⠵
+マ	⠵
+み	⠷
+ミ	⠷
+みゃ	⠈⠵
+ミャ	⠈⠵
+みゅ	⠈⠽
+ミュ	⠈⠽
+みょ	⠈⠾
+ミョ	⠈⠾
+む	⠽
+ム	⠽
+め	⠿
+メ	⠿
+も	⠾
+モ	⠾
+や	⠌
+ヤ	⠌
+ゆ	⠬
+ユ	⠬
+よ	⠜
+ヨ	⠜
+ら	⠑
+ラ	⠑
+り	⠓
+リ	⠓
+りゃ	⠈⠑
+リャ	⠈⠑
+りゅ	⠈⠙
+リュ	⠈⠙
+りょ	⠈⠚
+リョ	⠈⠚
+る	⠙
+ル	⠙
+れ	⠛
+レ	⠛
+ろ	⠚
+ロ	⠚
+わ	⠄
+ワ	⠄
+ゐ	⠆
+ヰ	⠆
+ゑ	⠖
+ヱ	⠖
+を	⠔
+ヲ	⠔
+ん	⠴
+ン	⠴

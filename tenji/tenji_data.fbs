@@ -1,0 +1,35 @@
+// Copyright 2026 Google LLC.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+namespace tenji;
+
+table TenjiDataFb {
+  // Key trie. It is a dump of Marisa v0.2.6.
+  // Requires alignof(uint64_t) alignment.
+  trie_data:[ubyte] (force_align: 8);
+
+  // Values for the key trie.
+  // Braille symbol indices in code point order ("⠀" = 0, "⠿" = 63).
+  values:[ubyte];
+
+  // Elias-Fano encoded offsets into the values data.
+  value_offsets:[ubyte] (force_align: 8);
+
+  // Flags for each value.
+  flags:[uint16];
+}
+
+root_type TenjiDataFb;
+
+file_identifier "TENJ";

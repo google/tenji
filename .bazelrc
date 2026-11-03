@@ -1,0 +1,94 @@
+# Copyright 2026 Google LLC.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+common --enable_bzlmod=true
+common --incompatible_autoload_externally=+@rules_cc,+@rules_proto,+@rules_shell
+
+# Keep local and CI builds from reporting ruleset usage through telemetry
+# introduced by newer Aspect build rules.
+common --repo_env=DO_NOT_TRACK=1
+
+# Use rules_python's shell bootstrap so py_binary tools (such as @emsdk's
+# wasm_binary extractor) run via the hermetic Python toolchain without
+# requiring a system python3 in PATH.
+build --@rules_python//python/config_settings:bootstrap_impl=script
+
+# Tenji requires C++20 and Clang (for Gloop, Subako NLP, and Mecari).
+build --cxxopt=-std=c++20 --host_cxxopt=-std=c++20
+build --cxxopt=-fsized-deallocation --host_cxxopt=-fsized-deallocation
+
+# Enable threadsafe death tests and Abseil flags support for GTest.
+build --copt=-DGTEST_DEFAULT_DEATH_TEST_STYLE='"threadsafe"' --host_copt=-DGTEST_DEFAULT_DEATH_TEST_STYLE='"threadsafe"'
+build --define=absl=1
+
+# Build with unsigned chars and without exceptions (except marisa-trie).
+build --copt=-funsigned-char --host_copt=-funsigned-char
+build --copt=-fno-exceptions --host_copt=-fno-exceptions
+build --per_file_copt=external/.*marisa.*@-fexceptions --host_per_file_copt=external/.*marisa.*@-fexceptions
+
+# Disable noisy warnings from external dependencies.
+build --copt=-Wno-deprecated-declarations --host_copt=-Wno-deprecated-declarations
+build --copt=-Wno-attributes --host_copt=-Wno-attributes
+build --copt=-Wno-unknown-warning-option --host_copt=-Wno-unknown-warning-option
+build --copt=-Wno-deprecated --host_copt=-Wno-deprecated
+build --copt=-Wno-sign-compare --host_copt=-Wno-sign-compare
+build --copt=-Wno-unused-parameter --host_copt=-Wno-unused-parameter
+build --copt=-Wno-nullability-completeness --host_copt=-Wno-nullability-completeness
+
+# Register explicit C++ toolchain from @docker_toolchain.
+# This can be overridden by test docker images to inject custom toolchains.
+build --extra_toolchains=@docker_toolchain//:all
+
+common --announce_rc
+test --test_output=errors --keep_going
+test --test_env=GLOOP_FIBER_POOL_MAX_FIBER_COUNT=128
+test --test_env=GLOOP_INITIAL_FIBERS_PER_THREAD=8
+
+build:dbg --compilation_mode=dbg
+build:opt --compilation_mode=opt
+
+build:san-common --config=dbg --strip=never --copt=-Og
+
+build:asan --config=san-common
+build:asan --features=asan
+build:asan --copt=-O2
+test:asan --test_tag_filters=-nosan,-noasan
+test:asan --build_tag_filters=-nosan,-noasan
+
+build:ubsan --config=san-common
+build:ubsan --features=ubsan
+build:ubsan --copt=-fno-sanitize=function --copt=-fno-sanitize=vptr --copt=-fno-sanitize=nonnull-attribute
+build:ubsan --copt=-D__SANITIZE_UNDEFINED__=1
+build:ubsan --copt=-O2
+test:ubsan --test_env=UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+test:ubsan --test_tag_filters=-nosan,-noubsan
+test:ubsan --build_tag_filters=-nosan,-noubsan
+
+build:msan --config=san-common
+build:msan --copt=-fno-sanitize-memory-use-after-dtor --copt=-fsanitize-memory-track-origins=0
+build:msan --copt=-O2
+build:msan --copt=-DLINUX_SYSCALL_ENABLE_HOOKS
+build:msan --features=msan
+test:msan --test_env=MSAN_OPTIONS=symbolize=1:fast_unwind_on_malloc=0:poison_in_dtor=0
+test:msan --test_tag_filters=-nosan,-nomsan
+test:msan --build_tag_filters=-nosan,-nomsan
+
+build:tsan --config=san-common
+build:tsan --copt=-DLINUX_SYSCALL_ENABLE_HOOKS
+build:tsan --features=tsan
+test:tsan --test_tag_filters=-nosan,-notsan
+test:tsan --build_tag_filters=-nosan,-notsan
+
+build:libstdc++-base --features=libstdc++
+build:libstdc++ --config=libstdc++-base --config=asan --copt=-DGLOOP_I_ACKNOWLEDGE_THAT_GLOOP_DOES_NOT_SUPPORT_LIBSTDCXX=1 --host_copt=-DGLOOP_I_ACKNOWLEDGE_THAT_GLOOP_DOES_NOT_SUPPORT_LIBSTDCXX=1

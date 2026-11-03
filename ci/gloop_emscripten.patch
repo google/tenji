@@ -1,0 +1,20 @@
+--- a/gloop/enforce_gloop_support.h
++++ b/gloop/enforce_gloop_support.h
+@@ -51,6 +51,8 @@
+ /*
+  * Test platform support.
+  */
++
++#ifndef __EMSCRIPTEN__
+ 
+ #if !defined(__linux__)
+ #error "Gloop only supports Linux."
+@@ -93,6 +95,8 @@
+     (__GLIBC__ == 2 && __GLIBC_MINOR__ < 39)
+ #error "Gloop requires glibc 2.39 or later."
+ #endif
++
++#endif  // !__EMSCRIPTEN__
+ 
+ /*
+  * Test compiler flags.

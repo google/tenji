@@ -1,0 +1,44 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -107,7 +107,7 @@
+         ":linux_x86_64": "config.lzma-linux-x86_64.h",
+         ":osx_arm64": "config.lzma-osx-arm64.h",
+         ":osx_x86_64": "config.lzma-osx-x86_64.h",
+-        ":wasm32": "config.lzma-wasm32.h",
++        (":wasm32", "@platforms//os:emscripten"): "config.lzma-wasm32.h",
+         ("@platforms//os:ios", "@platforms//os:watchos", "@platforms//os:tvos"): "apple_config",
+         "@platforms//os:windows": "config.lzma-windows.h",
+         "//conditions:default": "config.lzma-linux-x86_64.h",
+@@ -115,7 +115,7 @@
+     out = "src/liblzma/api/config.h",  # minimize the number of exported include paths
+     target_compatible_with = selects.with_or({
+         ("@platforms//os:android", "@platforms//os:linux", "@platforms//os:osx", "@platforms//os:ios", "@platforms//os:watchos", "@platforms//os:tvos", "@platforms//os:windows"): [],
+-        ":wasm32": [],
++        (":wasm32", "@platforms//os:emscripten"): [],
+         "//conditions:default": ["@platforms//:incompatible"],
+     }),
+ )
+@@ -137,6 +137,7 @@
+ cc_library(
+     name = "lzma",
+     srcs = select({
++        "@platforms//os:emscripten": [],
+         "@platforms//os:none": [],
+         "//conditions:default": [
+             "src/common/tuklib_cpucores.c",
+@@ -169,6 +170,7 @@
+     }),
+     linkopts = select({
+         "@platforms//os:android": [],
++        "@platforms//os:emscripten": [],
+         "@platforms//os:windows": [],
+         "@platforms//os:none": [],
+         "//conditions:default": ["-lpthread"],
+@@ -274,6 +276,7 @@
+ cc_library(
+     name = "lzma_src_common",
+     srcs = select({
++        "@platforms//os:emscripten": [],
+         "@platforms//os:none": [],
+         "//conditions:default": [
+             "src/common/tuklib_exit.c",

@@ -1,0 +1,1750 @@
+// Copyright 2026 Google LLC.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import 'subako_nlp/text_lattice/webcomponents/subako_nlp_text_lattice/subako-nlp-text-lattice';
+
+import {
+  buildThreeWayAlignment,
+  buildTwoWayAlignment,
+  EditsLike,
+  EditSpan,
+  extractEditSpans,
+  parseWhitespaceDiagnostics,
+  TrackSegment,
+  WhitespaceDecision,
+} from './tenji_alignment';
+
+declare interface EmbindHandle {
+  delete(): void;
+}
+
+declare interface WasmStatus extends EmbindHandle {
+  readonly ok: boolean;
+  readonly message: string;
+}
+
+declare interface WasmStatusOr<T> extends EmbindHandle {
+  readonly ok: boolean;
+  readonly status: WasmStatus;
+  readonly value: T;
+}
+
+declare interface WasmIcuEdits extends EditsLike, EmbindHandle {}
+
+declare interface WasmJapaneseToTenjiResult extends EmbindHandle {
+  readonly normalizedText: string;
+  readonly normalizationEdits: WasmIcuEdits;
+  readonly hasNormalizationChanges: boolean;
+  readonly spacedKana: string;
+  readonly jaToKanaEdits: WasmIcuEdits;
+  readonly tenji: string;
+  readonly kanaToTenjiEdits: WasmIcuEdits;
+  readonly jaToTenjiEdits: WasmIcuEdits;
+  readonly latticeJson: string;
+  readonly whitespaceDiagnostics: string;
+}
+
+declare interface WasmTextConversionResult extends EmbindHandle {
+  readonly output: string;
+  readonly edits: WasmIcuEdits;
+  readonly supportedPrefixBytes: number;
+}
+
+declare interface WasmStreamingXzDecompressor extends EmbindHandle {
+  feedChunkPtr(ptr: number, len: number): WasmStatus;
+}
+
+declare interface WasmStreamingXzDecompressorConstructor {
+  new (): WasmStreamingXzDecompressor;
+}
+
+declare interface WasmTenjiEngine extends EmbindHandle {
+  loadMecariModelFromDecompressor(
+    decompressor: WasmStreamingXzDecompressor,
+  ): WasmStatus;
+  loadMecariModelBytesPtr(ptr: number, len: number): WasmStatus;
+  loadWhitespaceModelFromDecompressor(
+    decompressor: WasmStreamingXzDecompressor,
+  ): WasmStatus;
+  loadWhitespaceModelBytesPtr(ptr: number, len: number): WasmStatus;
+  loadPronAlignerBytesPtr(ptr: number, len: number): WasmStatus;
+  hasMecariModel(): boolean;
+  hasWhitespaceModel(): boolean;
+  hasPronAligner(): boolean;
+  isJapaneseToTenjiReady(): boolean;
+  convertJapaneseToTenji(
+    rawInput: string,
+    fineGrainedAlignment: boolean,
+  ): WasmStatusOr<WasmJapaneseToTenjiResult>;
+}
+
+declare interface WasmTenjiEngineConstructor {
+  new (): WasmTenjiEngine;
+  convertKanaToTenji(kanaInput: string): WasmStatusOr<WasmTextConversionResult>;
+  convertTenjiToHiragana(
+    tenjiInput: string,
+  ): WasmStatusOr<WasmTextConversionResult>;
+}
+
+declare interface TenjiWasmModule {
+  HEAPU8: Uint8Array;
+  AllocBuffer(size: number): number;
+  FreeBuffer(ptr: number): void;
+  StreamingXzDecompressor: WasmStreamingXzDecompressorConstructor;
+  TenjiWebDemoEngine: WasmTenjiEngineConstructor;
+}
+
+declare function loadTenjiWasm(options?: object): Promise<TenjiWasmModule>;
+
+type DemoMode = 'ja_to_tenji' | 'kana_to_tenji' | 'tenji_to_kana';
+
+interface ModeSpec {
+  readonly id: DemoMode;
+  readonly label: string;
+  readonly badge: string;
+  readonly inputLabel: string;
+  readonly placeholder: string;
+  readonly defaultSample: string;
+  readonly alignedSourceLabel: string;
+}
+
+const MODES: readonly ModeSpec[] = [
+  {
+    id: 'ja_to_tenji',
+    label: 'Japanese → Tenji',
+    badge: 'mecari_tenji + ja_tenji_whitespace',
+    inputLabel: 'Japanese input',
+    placeholder: '日本語のテキストを入力してください…',
+    defaultSample: '３月１日は朝からよく晴れている。',
+    alignedSourceLabel: 'Aligned Japanese',
+  },
+  {
+    id: 'kana_to_tenji',
+    label: 'Kana → Tenji',
+    badge: 'embedded rules (no models)',
+    inputLabel: 'Spaced kana input',
+    placeholder:
+      '分かち書きされた仮名を入力してください（例: とーきょーの　23く）…',
+    defaultSample: 'きょーわ　あさから　よく　はれて　いる。',
+    alignedSourceLabel: 'Aligned kana',
+  },
+  {
+    id: 'tenji_to_kana',
+    label: 'Tenji → Hiragana',
+    badge: 'embedded rules (no models)',
+    inputLabel: 'Tenji Braille input',
+    placeholder:
+      '点字（Unicode Braille）を入力してください（例: ⠞⠒⠈⠪⠒⠎⠀⠼⠃⠉⠩）…',
+    defaultSample: '⠈⠪⠒⠄⠀⠁⠱⠡⠑⠀⠜⠩⠀⠥⠛⠟⠀⠃⠙⠲',
+    alignedSourceLabel: 'Aligned Tenji',
+  },
+];
+
+const DEFAULT_MODE: DemoMode = 'ja_to_tenji';
+const MECARI_TENJI_FILENAME = 'mecari_tenji.bin.xz';
+const WHITESPACE_MODEL_FILENAME = 'ja_tenji_whitespace.bin';
+const PRON_ALIGNER_FILENAME = 'mecari_pron_aligner.bin';
+const MODEL_CACHE_NAME = 'tenji-models-v1';
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+function formatMegabytes(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function getModeSpec(modeId: string): ModeSpec {
+  return MODES.find((m) => m.id === modeId) ?? MODES[0];
+}
+
+function isBuiltInSample(text: string): boolean {
+  return MODES.some((m) => m.defaultSample === text);
+}
+
+function getValidatedModelsBaseUrl(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get('models_base_url');
+  if (!raw) {
+    return null;
+  }
+  const resolved = new URL(raw, window.location.href);
+  if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+    throw new Error(
+      `Unsupported protocol for models_base_url: ${resolved.protocol}`,
+    );
+  }
+  const href = resolved.href;
+  return href.endsWith('/') ? href : `${href}/`;
+}
+
+function resolveModelAssetUrl(filename: string): string {
+  const customBase = getValidatedModelsBaseUrl();
+  if (customBase !== null) {
+    return new URL(filename, customBase).href;
+  }
+  return new URL(`models/${filename}`, window.location.href).href;
+}
+
+async function openModelCache(): Promise<Cache | null> {
+  if (typeof window === 'undefined' || !('caches' in window)) {
+    return null;
+  }
+  try {
+    return await window.caches.open(MODEL_CACHE_NAME);
+  } catch {
+    return null;
+  }
+}
+
+function isCachedResponseFresh(cached: Response, headResp: Response): boolean {
+  const cachedEtag = cached.headers.get('ETag');
+  const liveEtag = headResp.headers.get('ETag');
+  if (cachedEtag !== null && liveEtag !== null) {
+    return cachedEtag === liveEtag;
+  }
+  const cachedLastMod = cached.headers.get('Last-Modified');
+  const liveLastMod = headResp.headers.get('Last-Modified');
+  if (cachedLastMod !== null && liveLastMod !== null) {
+    const cachedLen = cached.headers.get('Content-Length');
+    const liveLen = headResp.headers.get('Content-Length');
+    return (
+      cachedLastMod === liveLastMod &&
+      (cachedLen === null || liveLen === null || cachedLen === liveLen)
+    );
+  }
+  return false;
+}
+
+interface OpenedAssetResponse {
+  readonly response: Response;
+  readonly cacheDone: Promise<void>;
+}
+
+async function openAssetResponse(
+  filename: string,
+): Promise<OpenedAssetResponse> {
+  const url = resolveModelAssetUrl(filename);
+  const cache = await openModelCache();
+  let cached: Response | null = null;
+  if (cache !== null) {
+    try {
+      cached = (await cache.match(url)) ?? null;
+    } catch {
+      cached = null;
+    }
+  }
+
+  if (cached !== null) {
+    try {
+      const headResp = await fetch(url, {method: 'HEAD', cache: 'no-store'});
+      if (headResp.ok && isCachedResponseFresh(cached, headResp)) {
+        return {response: cached, cacheDone: Promise.resolve()};
+      }
+    } catch {
+      // Offline: serve the previously cached model response.
+      return {response: cached, cacheDone: Promise.resolve()};
+    }
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {cache: 'no-store'});
+  } catch (err: unknown) {
+    if (cached !== null) {
+      return {response: cached, cacheDone: Promise.resolve()};
+    }
+    throw err;
+  }
+  if (!response.ok) {
+    const statusDetail = response.statusText
+      ? `${response.status} (${response.statusText})`
+      : `${response.status}`;
+    throw new Error(
+      `Model asset "${filename}" was not found at ${url} (HTTP ${statusDetail}).`,
+    );
+  }
+  const cacheDone =
+    cache !== null
+      ? cache.put(url, response.clone()).catch(() => {})
+      : Promise.resolve();
+  return {response, cacheDone};
+}
+
+function registerServiceWorker(): void {
+  if (!window.isSecureContext || !('serviceWorker' in navigator)) {
+    return;
+  }
+  void navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+
+function setupTooltipAnchor(anchor: HTMLElement): void {
+  const tooltip = anchor.querySelector<HTMLElement>('.tenji-tooltip');
+  const clampToViewport = (): void => {
+    if (!tooltip) {
+      return;
+    }
+    tooltip.style.setProperty('--tooltip-shift-x', '0px');
+    const rect = tooltip.getBoundingClientRect();
+    if (rect.width === 0) {
+      return;
+    }
+    const margin = 8;
+    let shiftX = 0;
+    if (rect.left < margin) {
+      shiftX = margin - rect.left;
+    } else if (rect.right > window.innerWidth - margin) {
+      shiftX = window.innerWidth - margin - rect.right;
+    }
+    if (shiftX !== 0) {
+      tooltip.style.setProperty('--tooltip-shift-x', `${Math.round(shiftX)}px`);
+    }
+  };
+  anchor.addEventListener('pointerenter', clampToViewport);
+  anchor.addEventListener('focusin', clampToViewport);
+  anchor.addEventListener('keydown', (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      anchor.classList.add('is-dismissed');
+    }
+  });
+  anchor.addEventListener('pointerleave', () => {
+    anchor.classList.remove('is-dismissed');
+  });
+  anchor.addEventListener('focusout', () => {
+    anchor.classList.remove('is-dismissed');
+  });
+}
+
+function withWasmBytes<T>(
+  wasmModule: TenjiWasmModule,
+  bytes: Uint8Array,
+  fn: (ptr: number, len: number) => T,
+): T {
+  const ptr = wasmModule.AllocBuffer(bytes.byteLength);
+  if (!ptr) {
+    throw new Error(
+      `Out of WebAssembly memory allocating ${bytes.byteLength} bytes.`,
+    );
+  }
+  try {
+    wasmModule.HEAPU8.set(bytes, ptr);
+    return fn(ptr, bytes.byteLength);
+  } finally {
+    wasmModule.FreeBuffer(ptr);
+  }
+}
+
+function checkWasmStatus(status: WasmStatus, context: string): void {
+  try {
+    if (!status.ok) {
+      throw new Error(`${context}: ${status.message}`);
+    }
+  } finally {
+    status.delete();
+  }
+}
+
+interface ProgressPresenter {
+  show(message: string, fraction: number | null): void;
+  setReady(modeSpec: ModeSpec): void;
+}
+
+async function readResponseWithProgress(
+  response: Response,
+  label: string,
+  progress: ProgressPresenter,
+  onChunk: (chunk: Uint8Array) => void,
+): Promise<void> {
+  const contentLengthHeader = response.headers.get('Content-Length');
+  const totalBytes =
+    contentLengthHeader !== null && contentLengthHeader.trim() !== ''
+      ? Number(contentLengthHeader)
+      : 0;
+  const hasValidTotal = Number.isInteger(totalBytes) && totalBytes > 0;
+
+  if (!response.body) {
+    progress.show(`Downloading ${label}…`, null);
+    const buf = new Uint8Array(await response.arrayBuffer());
+    onChunk(buf);
+    return;
+  }
+
+  const reader = response.body.getReader();
+  let receivedBytes = 0;
+  progress.show(
+    hasValidTotal
+      ? `Downloading ${label}… 0.0 / ${formatMegabytes(totalBytes)} (0%)`
+      : `Downloading ${label}…`,
+    hasValidTotal ? 0 : null,
+  );
+
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) {
+      break;
+    }
+    if (value && value.byteLength > 0) {
+      receivedBytes += value.byteLength;
+      onChunk(value);
+      if (hasValidTotal) {
+        const fraction = Math.min(1, receivedBytes / totalBytes);
+        const pct = Math.round(fraction * 100);
+        progress.show(
+          `Loading ${label}… ${formatMegabytes(receivedBytes)} / ${formatMegabytes(
+            totalBytes,
+          )} (${pct}%)`,
+          fraction,
+        );
+      } else {
+        progress.show(
+          `Loading ${label}… ${formatMegabytes(receivedBytes)}`,
+          null,
+        );
+      }
+    }
+  }
+}
+
+async function readResponseBytesWithProgress(
+  response: Response,
+  label: string,
+  progress: ProgressPresenter,
+): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  let totalLen = 0;
+  await readResponseWithProgress(response, label, progress, (chunk) => {
+    chunks.push(chunk);
+    totalLen += chunk.byteLength;
+  });
+  const merged = new Uint8Array(totalLen);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+function createNormalizationTableElements(
+  doc: Document,
+): [HTMLTableElement, HTMLTableRowElement, HTMLTableRowElement] {
+  const table = doc.createElement('table');
+  table.classList.add('tenji-norm-table');
+
+  const rowOriginal = doc.createElement('tr');
+  const thOrig = doc.createElement('th');
+  thOrig.scope = 'row';
+  thOrig.classList.add('tenji-norm-table__row-header');
+  thOrig.textContent = 'Original';
+  rowOriginal.appendChild(thOrig);
+
+  const rowNormalized = doc.createElement('tr');
+  const thNorm = doc.createElement('th');
+  thNorm.scope = 'row';
+  thNorm.classList.add('tenji-norm-table__row-header');
+  thNorm.textContent = 'Normalized';
+  rowNormalized.appendChild(thNorm);
+
+  table.appendChild(rowOriginal);
+  table.appendChild(rowNormalized);
+  return [table, rowOriginal, rowNormalized];
+}
+
+function renderNormalizationAlignmentFromSpans(
+  inputUtf8: Uint8Array,
+  editSpans: readonly EditSpan[],
+  outputUtf8: Uint8Array,
+  container: HTMLElement,
+): void {
+  const doc = container.ownerDocument;
+  const wrapper = doc.createElement('div');
+  wrapper.classList.add('tenji-norm-stack');
+
+  let [table, rowOriginal, rowNormalized] =
+    createNormalizationTableElements(doc);
+
+  const addUnchanged = (utf8: Uint8Array): void => {
+    const newlineIndex = utf8.findIndex((c) => c === 10 /* \n */);
+    if (newlineIndex !== -1) {
+      if (newlineIndex !== 0) {
+        const td = doc.createElement('td');
+        td.rowSpan = 2;
+        td.classList.add('tenji-norm-table__unchanged');
+        td.textContent = textDecoder.decode(utf8.subarray(0, newlineIndex));
+        rowOriginal.appendChild(td);
+      }
+      wrapper.appendChild(table);
+      [table, rowOriginal, rowNormalized] =
+        createNormalizationTableElements(doc);
+      if (newlineIndex + 1 !== utf8.length) {
+        addUnchanged(utf8.subarray(newlineIndex + 1));
+      }
+    } else {
+      const td = doc.createElement('td');
+      td.rowSpan = 2;
+      td.classList.add('tenji-norm-table__unchanged');
+      td.textContent = textDecoder.decode(utf8);
+      rowOriginal.appendChild(td);
+    }
+  };
+
+  for (const span of editSpans) {
+    if (span.hasChange) {
+      const origTd = doc.createElement('td');
+      origTd.classList.add('tenji-norm-table__changed-orig');
+      origTd.textContent = textDecoder.decode(
+        inputUtf8.subarray(span.sourceIndex, span.sourceIndex + span.oldLength),
+      );
+      const normTd = doc.createElement('td');
+      normTd.classList.add('tenji-norm-table__changed-norm');
+      normTd.textContent = textDecoder.decode(
+        outputUtf8.subarray(
+          span.destinationIndex,
+          span.destinationIndex + span.newLength,
+        ),
+      );
+      rowOriginal.appendChild(origTd);
+      rowNormalized.appendChild(normTd);
+    } else {
+      addUnchanged(
+        inputUtf8.subarray(span.sourceIndex, span.sourceIndex + span.oldLength),
+      );
+    }
+  }
+  wrapper.appendChild(table);
+  container.replaceChildren(wrapper);
+}
+
+function renderWhitespaceDecisions(
+  decisions: readonly WhitespaceDecision[],
+  container: HTMLElement,
+): void {
+  const doc = container.ownerDocument;
+  if (decisions.length === 0) {
+    const emptyMsg = doc.createElement('p');
+    emptyMsg.className = 'tenji-ws-empty';
+    emptyMsg.textContent =
+      'No candidate word boundaries required MaxEnt whitespace evaluation for this input.';
+    container.replaceChildren(emptyMsg);
+    return;
+  }
+
+  const fragment = doc.createDocumentFragment();
+  for (const decision of decisions) {
+    const item = doc.createElement('div');
+    item.className = 'tenji-ws-item';
+
+    const header = doc.createElement('div');
+    header.className = 'tenji-ws-item__header';
+
+    const badge = doc.createElement('span');
+    badge.className = `tenji-ws-badge ${
+      decision.inserted ? 'tenji-ws-badge--yes' : 'tenji-ws-badge--no'
+    }`;
+    badge.textContent = decision.inserted ? '✔ Insert space' : '✘ No space';
+    header.appendChild(badge);
+
+    const target = doc.createElement('span');
+    target.className = 'tenji-ws-target';
+    target.textContent = `before 「${decision.target}」`;
+    header.appendChild(target);
+
+    if (decision.classes.length > 0) {
+      const scores = doc.createElement('span');
+      scores.className = 'tenji-ws-scores';
+      scores.textContent = decision.classes
+        .map((c) => `${c.className}=${c.totalScore} (bias=${c.bias})`)
+        .join(' · ');
+      header.appendChild(scores);
+    }
+    item.appendChild(header);
+
+    const activeClass =
+      decision.classes.find((c) => c.features.length > 0) ??
+      decision.classes[0];
+    if (activeClass && activeClass.features.length > 0) {
+      const featuresWrap = doc.createElement('div');
+      featuresWrap.className = 'tenji-ws-features';
+      for (const feat of activeClass.features.slice(0, 12)) {
+        const chip = doc.createElement('span');
+        chip.className = 'tenji-ws-chip';
+        chip.appendChild(doc.createTextNode(feat.name));
+        const weight = doc.createElement('span');
+        weight.className = 'tenji-ws-chip__weight';
+        weight.textContent = feat.weight;
+        chip.appendChild(weight);
+        featuresWrap.appendChild(chip);
+      }
+      item.appendChild(featuresWrap);
+    }
+
+    if (decision.note.length > 0) {
+      const note = doc.createElement('p');
+      note.className = 'tenji-ws-note';
+      note.textContent = decision.note;
+      item.appendChild(note);
+    }
+
+    fragment.appendChild(item);
+  }
+
+  container.replaceChildren(fragment);
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fall back to `execCommand('copy')` when the Async Clipboard API is
+      // unavailable or blocked (e.g. unfocused headless/embedded document).
+    }
+  }
+  const temp = document.createElement('textarea');
+  temp.value = text;
+  temp.setAttribute('readonly', 'true');
+  temp.style.position = 'fixed';
+  temp.style.opacity = '0';
+  document.body.appendChild(temp);
+  try {
+    temp.select();
+    if (!document.execCommand('copy')) {
+      throw new Error('Clipboard copy was rejected by the browser.');
+    }
+  } finally {
+    document.body.removeChild(temp);
+  }
+}
+
+interface CachedInternalsData {
+  readonly rawInput: string;
+  readonly normalizedText: string;
+  readonly hasNormalizationChanges: boolean;
+  readonly normEditSpans: readonly EditSpan[];
+  readonly normChangeCount: number;
+  readonly latticeJson: string;
+  readonly whitespaceDecisions: readonly WhitespaceDecision[];
+}
+
+function getSelectedMode(form: HTMLFormElement): DemoMode {
+  const formData = new FormData(form);
+  const raw = formData.get('mode');
+  if (
+    raw === 'ja_to_tenji' ||
+    raw === 'kana_to_tenji' ||
+    raw === 'tenji_to_kana'
+  ) {
+    return raw;
+  }
+  return DEFAULT_MODE;
+}
+
+function setSelectedMode(form: HTMLFormElement, mode: DemoMode): void {
+  const radios = form.querySelectorAll<HTMLInputElement>(
+    'input[type="radio"][name="mode"]',
+  );
+  for (const radio of Array.from(radios)) {
+    radio.checked = radio.value === mode;
+  }
+}
+
+function populateStateFromUrl(
+  form: HTMLFormElement,
+  inputTextArea: HTMLTextAreaElement,
+  fineAlignCheckbox: HTMLInputElement,
+  showKanaCheckbox: HTMLInputElement,
+  highlightSpacesCheckbox: HTMLInputElement,
+): {
+  mode: DemoMode;
+  hasExplicitModeParam: boolean;
+  hasExplicitInputParam: boolean;
+  showInternals: boolean;
+} {
+  const params = new URLSearchParams(window.location.search);
+  const rawMode = params.get('mode')?.replace(/-/g, '_') ?? null;
+  const hasExplicitModeParam =
+    rawMode === 'ja_to_tenji' ||
+    rawMode === 'kana_to_tenji' ||
+    rawMode === 'tenji_to_kana';
+  const mode: DemoMode = hasExplicitModeParam ? rawMode : DEFAULT_MODE;
+  setSelectedMode(form, mode);
+
+  const hasExplicitInputParam = params.has('input');
+  if (hasExplicitInputParam) {
+    inputTextArea.value = params.get('input') ?? '';
+  } else {
+    inputTextArea.value = getModeSpec(mode).defaultSample;
+  }
+
+  const coarseParam = params.get('coarse');
+  fineAlignCheckbox.checked = coarseParam !== '1' && coarseParam !== 'true';
+
+  const kanaParam = params.get('kana');
+  const hideKanaParam = params.get('hide_kana');
+  showKanaCheckbox.checked =
+    kanaParam !== '0' &&
+    kanaParam !== 'false' &&
+    hideKanaParam !== '1' &&
+    hideKanaParam !== 'true';
+
+  const spacesParam = params.get('spaces');
+  highlightSpacesCheckbox.checked =
+    spacesParam === '1' || spacesParam === 'true';
+
+  const internalsParam = params.get('internals');
+  const showInternals = internalsParam === '1' || internalsParam === 'true';
+
+  return {
+    mode,
+    hasExplicitModeParam,
+    hasExplicitInputParam,
+    showInternals,
+  };
+}
+
+function syncUrlFromState(
+  mode: DemoMode,
+  inputValue: string,
+  fineGrained: boolean,
+  showKana: boolean,
+  highlightSpaces: boolean,
+  showInternals: boolean,
+): void {
+  const existingParams = new URLSearchParams(window.location.search);
+  const nextParams = new URLSearchParams();
+
+  const modelsBaseUrl = existingParams.get('models_base_url');
+  if (modelsBaseUrl) {
+    nextParams.set('models_base_url', modelsBaseUrl);
+  }
+
+  if (mode !== DEFAULT_MODE) {
+    nextParams.set('mode', mode);
+  }
+
+  const modeDefault = getModeSpec(mode).defaultSample;
+  if (inputValue !== modeDefault) {
+    nextParams.set('input', inputValue);
+  }
+
+  if (!fineGrained) {
+    nextParams.set('coarse', '1');
+  }
+  if (!showKana) {
+    nextParams.set('kana', '0');
+  }
+  if (highlightSpaces) {
+    nextParams.set('spaces', '1');
+  }
+  if (showInternals) {
+    nextParams.set('internals', '1');
+  }
+
+  const query = nextParams.toString();
+  const nextUrl = query
+    ? `${window.location.pathname}?${query}${window.location.hash}`
+    : `${window.location.pathname}${window.location.hash}`;
+  history.replaceState(null, '', nextUrl);
+}
+
+function requireElement<T extends Element>(
+  selector: string,
+  ctor: new (...args: never[]) => T,
+): T {
+  const el = document.querySelector(selector);
+  if (!(el instanceof ctor)) {
+    throw new Error(`Required DOM element not found: ${selector}`);
+  }
+  return el;
+}
+
+window.addEventListener('DOMContentLoaded', async () => {
+  registerServiceWorker();
+
+  const form = requireElement('#input-form', HTMLFormElement);
+  const inputLabel = requireElement('#input-form-label', HTMLLabelElement);
+  const inputTextArea = requireElement('#input-form-text', HTMLTextAreaElement);
+  const clearInputBtn = requireElement('#clear-input-btn', HTMLButtonElement);
+  const modeHelpBtn = requireElement('#mode-help-btn', HTMLButtonElement);
+  const modeHelpDialog = requireElement('#mode-help-dialog', HTMLDialogElement);
+  const modeHelpCloseBtn = requireElement(
+    '#mode-help-close-btn',
+    HTMLButtonElement,
+  );
+
+  const progressBar = requireElement(
+    '#loading-progress-bar',
+    HTMLProgressElement,
+  );
+  const loadingStatusDot = requireElement('#loading-status-dot', HTMLElement);
+  const loadingStatusText = requireElement('#loading-status-text', HTMLElement);
+  const activeModeBadge = requireElement('#active-mode-badge', HTMLElement);
+  const errorBanner = requireElement('#error-banner', HTMLElement);
+
+  const outputSection = requireElement('#output-section', HTMLElement);
+  const outputToolbar = requireElement('#output-toolbar', HTMLElement);
+  const outputCardTitle = requireElement('#output-card-title', HTMLElement);
+  const outputBody = requireElement('#output-body', HTMLElement);
+  const primaryOutput = requireElement('#primary-output', HTMLElement);
+  const outputNote = requireElement('#output-note', HTMLElement);
+
+  const fineAlignAnchor = requireElement(
+    '#fine-align-tooltip-anchor',
+    HTMLElement,
+  );
+  const fineAlignControl = requireElement('#fine-align-control', HTMLElement);
+  const fineAlignCheckbox = requireElement(
+    '#fine-align-checkbox',
+    HTMLInputElement,
+  );
+
+  const showKanaAnchor = requireElement(
+    '#show-kana-tooltip-anchor',
+    HTMLElement,
+  );
+  const showKanaControl = requireElement('#show-kana-control', HTMLElement);
+  const showKanaCheckbox = requireElement(
+    '#show-kana-checkbox',
+    HTMLInputElement,
+  );
+
+  const highlightSpacesAnchor = requireElement(
+    '#highlight-spaces-tooltip-anchor',
+    HTMLElement,
+  );
+  const highlightSpacesCheckbox = requireElement(
+    '#highlight-spaces-checkbox',
+    HTMLInputElement,
+  );
+
+  const copyOutputBtn = requireElement('#copy-output-btn', HTMLButtonElement);
+  const copyKanaBtn = requireElement('#copy-kana-btn', HTMLButtonElement);
+  const spacedKanaRow = requireElement('#spaced-kana-row', HTMLElement);
+  const spacedKanaOutput = requireElement('#spaced-kana-output', HTMLElement);
+  const sourceAlignLabel = requireElement('#source-align-label', HTMLElement);
+  const sourceAlignOutput = requireElement('#source-align-output', HTMLElement);
+
+  const internalsBar = requireElement('#internals-bar', HTMLElement);
+  const internalsToggleBtn = requireElement(
+    '#internals-toggle-btn',
+    HTMLButtonElement,
+  );
+  const internalsSummary = requireElement('#internals-summary', HTMLElement);
+  const internalsCtaLabel = requireElement('#internals-cta-label', HTMLElement);
+  const internalsPanel = requireElement('#internals-panel', HTMLElement);
+  const normalizationSection = requireElement(
+    '#normalization-section',
+    HTMLElement,
+  );
+  const normalizationOutput = requireElement(
+    '#normalization-output',
+    HTMLElement,
+  );
+  const latticeSection = requireElement('#lattice-section', HTMLElement);
+  const mecariLatticeEl = requireElement('#mecari-lattice', HTMLElement);
+  const whitespaceSection = requireElement('#whitespace-section', HTMLElement);
+  const whitespaceSubtitle = requireElement(
+    '#whitespace-subtitle',
+    HTMLElement,
+  );
+  const whitespaceOutput = requireElement('#whitespace-output', HTMLElement);
+
+  setupTooltipAnchor(fineAlignAnchor);
+  setupTooltipAnchor(showKanaAnchor);
+  setupTooltipAnchor(highlightSpacesAnchor);
+
+  modeHelpBtn.addEventListener('click', () => {
+    if (!modeHelpDialog.open) {
+      modeHelpDialog.showModal();
+    }
+  });
+  modeHelpCloseBtn.addEventListener('click', () => {
+    modeHelpDialog.close();
+  });
+  modeHelpDialog.addEventListener('click', (event: MouseEvent) => {
+    const rect = modeHelpDialog.getBoundingClientRect();
+    const clickedOutside =
+      event.clientX < rect.left ||
+      event.clientX > rect.right ||
+      event.clientY < rect.top ||
+      event.clientY > rect.bottom;
+    if (clickedOutside) {
+      modeHelpDialog.close();
+    }
+  });
+
+  const initialUrlState = populateStateFromUrl(
+    form,
+    inputTextArea,
+    fineAlignCheckbox,
+    showKanaCheckbox,
+    highlightSpacesCheckbox,
+  );
+  let activeMode: DemoMode = initialUrlState.mode;
+  let userEditedInput = initialUrlState.hasExplicitInputParam;
+  let showInternals = initialUrlState.showInternals;
+
+  let wasmModule: TenjiWasmModule | null = null;
+  let engine: WasmTenjiEngine | null = null;
+  let mecariModelPromise: Promise<void> | null = null;
+  let whitespaceModelPromise: Promise<void> | null = null;
+  let pronAlignerPromise: Promise<void> | null = null;
+  let requestSequence = 0;
+
+  let latestPrimaryText = '';
+  let latestSpacedKanaText = '';
+  let latestInternalsData: CachedInternalsData | null = null;
+  let internalsDomDirty = false;
+  let copyOutputTimer: number | null = null;
+  let copyKanaTimer: number | null = null;
+
+  const resetCopyButtons = (): void => {
+    if (copyOutputTimer !== null) {
+      window.clearTimeout(copyOutputTimer);
+      copyOutputTimer = null;
+    }
+    copyOutputBtn.textContent = 'Copy';
+    copyOutputBtn.classList.remove('is-copied');
+
+    if (copyKanaTimer !== null) {
+      window.clearTimeout(copyKanaTimer);
+      copyKanaTimer = null;
+    }
+    copyKanaBtn.textContent = 'Copy kana';
+    copyKanaBtn.classList.remove('is-copied');
+  };
+
+  const elementsByGroupId = new Map<number, HTMLElement[]>();
+  let activeHighlightedElements: HTMLElement[] = [];
+
+  const clearHighlights = (): void => {
+    for (const el of activeHighlightedElements) {
+      el.classList.remove('is-active');
+    }
+    activeHighlightedElements = [];
+  };
+
+  const activateGroups = (groupIds: readonly number[]): void => {
+    clearHighlights();
+    const seen = new Set<HTMLElement>();
+    for (const gid of groupIds) {
+      const list = elementsByGroupId.get(gid);
+      if (!list) {
+        continue;
+      }
+      for (const el of list) {
+        if (!seen.has(el)) {
+          seen.add(el);
+          el.classList.add('is-active');
+          activeHighlightedElements.push(el);
+        }
+      }
+    }
+  };
+
+  const renderTrackSegments = (
+    container: HTMLElement,
+    segments: readonly TrackSegment[],
+  ): void => {
+    const doc = container.ownerDocument;
+    const fragment = doc.createDocumentFragment();
+    for (const seg of segments) {
+      if (seg.text.length === 0) {
+        continue;
+      }
+      const span = doc.createElement('span');
+      span.className = 'tenji-seg';
+      if (seg.isSpace) {
+        span.classList.add('is-space');
+        for (const ch of seg.text) {
+          const cell = doc.createElement('span');
+          if (ch === '\u2800') {
+            cell.className = 'tenji-space-cell is-braille-space';
+          } else if (ch === '\u3000') {
+            cell.className = 'tenji-space-cell is-ideographic-space';
+          } else {
+            cell.className = 'tenji-space-cell is-ascii-space';
+          }
+          cell.textContent = ch;
+          span.appendChild(cell);
+        }
+      } else {
+        span.textContent = seg.text;
+      }
+      const gids = seg.groupIds;
+      if (gids.length > 0) {
+        span.dataset['alignGroup'] = gids.join(',');
+      }
+      for (const gid of gids) {
+        let bucket = elementsByGroupId.get(gid);
+        if (!bucket) {
+          bucket = [];
+          elementsByGroupId.set(gid, bucket);
+        }
+        bucket.push(span);
+      }
+      span.addEventListener('pointerenter', () => {
+        activateGroups(gids);
+      });
+      span.addEventListener('pointerleave', () => {
+        clearHighlights();
+      });
+      fragment.appendChild(span);
+    }
+    container.replaceChildren(fragment);
+  };
+
+  const progress: ProgressPresenter = {
+    show(message: string, fraction: number | null): void {
+      loadingStatusDot.classList.add('is-loading');
+      loadingStatusText.textContent = message;
+      progressBar.classList.add('is-active');
+      if (fraction !== null) {
+        progressBar.max = 1;
+        progressBar.value = Math.max(0, Math.min(1, fraction));
+      } else {
+        progressBar.removeAttribute('value');
+      }
+    },
+    setReady(modeSpec: ModeSpec): void {
+      loadingStatusDot.classList.remove('is-loading');
+      progressBar.classList.remove('is-active');
+      loadingStatusText.textContent = `Ready · ${modeSpec.label}`;
+      activeModeBadge.textContent = modeSpec.badge;
+    },
+  };
+
+  const showError = (message: string): void => {
+    errorBanner.textContent = message;
+    errorBanner.classList.remove('tenji-hidden');
+  };
+
+  const clearError = (): void => {
+    errorBanner.textContent = '';
+    errorBanner.classList.add('tenji-hidden');
+  };
+
+  const updateModeChrome = (mode: DemoMode): void => {
+    const spec = getModeSpec(mode);
+    inputLabel.textContent = spec.inputLabel;
+    inputTextArea.placeholder = spec.placeholder;
+    activeModeBadge.textContent = spec.badge;
+    sourceAlignLabel.textContent = spec.alignedSourceLabel;
+    outputCardTitle.textContent =
+      mode === 'tenji_to_kana' ? 'Hiragana Output' : 'Tenji Output';
+
+    const isJaMode = mode === 'ja_to_tenji';
+    fineAlignAnchor.classList.toggle('tenji-invisible', !isJaMode);
+    fineAlignAnchor.setAttribute('aria-hidden', isJaMode ? 'false' : 'true');
+    fineAlignControl.classList.toggle('tenji-invisible', !isJaMode);
+    fineAlignCheckbox.tabIndex = isJaMode ? 0 : -1;
+
+    showKanaAnchor.classList.toggle('tenji-invisible', !isJaMode);
+    showKanaAnchor.setAttribute('aria-hidden', isJaMode ? 'false' : 'true');
+    showKanaControl.classList.toggle('tenji-invisible', !isJaMode);
+    showKanaCheckbox.tabIndex = isJaMode ? 0 : -1;
+
+    const isBrailleInput = mode === 'tenji_to_kana';
+    inputTextArea.classList.toggle('is-braille', isBrailleInput);
+    outputBody.classList.toggle('show-spaces', highlightSpacesCheckbox.checked);
+    primaryOutput.classList.toggle('is-braille', !isBrailleInput);
+    sourceAlignOutput.classList.toggle('is-braille', isBrailleInput);
+  };
+
+  const renderInternalsDomIfNeeded = (): void => {
+    if (!showInternals || !internalsDomDirty || latestInternalsData === null) {
+      return;
+    }
+    const data = latestInternalsData;
+    internalsDomDirty = false;
+
+    if (data.hasNormalizationChanges && data.normEditSpans.length > 0) {
+      renderNormalizationAlignmentFromSpans(
+        textEncoder.encode(data.rawInput),
+        data.normEditSpans,
+        textEncoder.encode(data.normalizedText),
+        normalizationOutput,
+      );
+      normalizationSection.classList.remove('tenji-hidden');
+    } else {
+      normalizationOutput.replaceChildren();
+      normalizationSection.classList.add('tenji-hidden');
+    }
+
+    if (data.latticeJson.length > 0) {
+      mecariLatticeEl.setAttribute('data-lattice', data.latticeJson);
+      latticeSection.classList.remove('tenji-hidden');
+    } else {
+      mecariLatticeEl.removeAttribute('data-lattice');
+      latticeSection.classList.add('tenji-hidden');
+    }
+
+    const insertedCount = data.whitespaceDecisions.filter(
+      (d) => d.inserted,
+    ).length;
+    whitespaceSubtitle.textContent =
+      data.whitespaceDecisions.length > 0
+        ? `${insertedCount} of ${data.whitespaceDecisions.length} candidate boundaries received spaces`
+        : 'MaxEnt boundary classifier decisions';
+    renderWhitespaceDecisions(data.whitespaceDecisions, whitespaceOutput);
+    whitespaceSection.classList.remove('tenji-hidden');
+  };
+
+  const applyInternalsVisibility = (): void => {
+    if (activeMode !== 'ja_to_tenji' || latestInternalsData === null) {
+      internalsBar.classList.add('tenji-hidden');
+      internalsPanel.classList.add('tenji-hidden');
+      return;
+    }
+    const data = latestInternalsData;
+    const parts: string[] = [];
+    if (data.hasNormalizationChanges) {
+      parts.push(
+        `${data.normChangeCount} normalization ${
+          data.normChangeCount === 1 ? 'rewrite' : 'rewrites'
+        }`,
+      );
+    }
+    if (data.latticeJson.length > 0) {
+      parts.push('Mecari lattice');
+    }
+    parts.push(
+      `${data.whitespaceDecisions.length} whitespace ${
+        data.whitespaceDecisions.length === 1 ? 'decision' : 'decisions'
+      }`,
+    );
+    internalsSummary.textContent = parts.join(' · ');
+
+    internalsBar.classList.remove('tenji-hidden');
+    internalsToggleBtn.setAttribute(
+      'aria-expanded',
+      showInternals ? 'true' : 'false',
+    );
+    internalsCtaLabel.textContent = showInternals
+      ? 'Hide internals'
+      : 'Show internals';
+    internalsPanel.classList.toggle('tenji-hidden', !showInternals);
+    renderInternalsDomIfNeeded();
+  };
+
+  const clearOutputs = (): void => {
+    clearHighlights();
+    resetCopyButtons();
+    elementsByGroupId.clear();
+    latestPrimaryText = '';
+    latestSpacedKanaText = '';
+    latestInternalsData = null;
+    internalsDomDirty = false;
+    primaryOutput.replaceChildren();
+    spacedKanaOutput.replaceChildren();
+    sourceAlignOutput.replaceChildren();
+    outputNote.textContent = '';
+    outputNote.classList.add('tenji-hidden');
+    outputSection.classList.add('tenji-hidden');
+    internalsBar.classList.add('tenji-hidden');
+    internalsPanel.classList.add('tenji-hidden');
+    normalizationOutput.replaceChildren();
+    normalizationSection.classList.add('tenji-hidden');
+    mecariLatticeEl.removeAttribute('data-lattice');
+    latticeSection.classList.add('tenji-hidden');
+    whitespaceOutput.replaceChildren();
+    whitespaceSection.classList.add('tenji-hidden');
+  };
+
+  const ensurePronAlignerLoaded = (
+    mod: TenjiWasmModule,
+    eng: WasmTenjiEngine,
+  ): Promise<void> => {
+    if (eng.hasPronAligner()) {
+      return Promise.resolve();
+    }
+    if (pronAlignerPromise !== null) {
+      return pronAlignerPromise;
+    }
+    pronAlignerPromise = (async () => {
+      try {
+        const {response, cacheDone} = await openAssetResponse(
+          PRON_ALIGNER_FILENAME,
+        );
+        const bytes = await readResponseBytesWithProgress(
+          response,
+          PRON_ALIGNER_FILENAME,
+          progress,
+        );
+        await cacheDone;
+        withWasmBytes(mod, bytes, (ptr, len) => {
+          checkWasmStatus(
+            eng.loadPronAlignerBytesPtr(ptr, len),
+            `Loading ${PRON_ALIGNER_FILENAME}`,
+          );
+        });
+      } catch {
+        // PronAligner is optional (`JapaneseToTenjiConverter` falls back to
+        // subnode alignment when unavailable); allow retry on next attempt.
+        pronAlignerPromise = null;
+      }
+    })();
+    return pronAlignerPromise;
+  };
+
+  const ensureWhitespaceModelLoaded = (
+    mod: TenjiWasmModule,
+    eng: WasmTenjiEngine,
+  ): Promise<void> => {
+    if (eng.hasWhitespaceModel()) {
+      return Promise.resolve();
+    }
+    if (whitespaceModelPromise !== null) {
+      return whitespaceModelPromise;
+    }
+    whitespaceModelPromise = (async () => {
+      try {
+        const {response, cacheDone} = await openAssetResponse(
+          WHITESPACE_MODEL_FILENAME,
+        );
+        const bytes = await readResponseBytesWithProgress(
+          response,
+          WHITESPACE_MODEL_FILENAME,
+          progress,
+        );
+        await cacheDone;
+        withWasmBytes(mod, bytes, (ptr, len) => {
+          checkWasmStatus(
+            eng.loadWhitespaceModelBytesPtr(ptr, len),
+            `Loading ${WHITESPACE_MODEL_FILENAME}`,
+          );
+        });
+      } catch (err: unknown) {
+        whitespaceModelPromise = null;
+        throw err;
+      }
+    })();
+    return whitespaceModelPromise;
+  };
+
+  const ensureMecariModelLoaded = (
+    mod: TenjiWasmModule,
+    eng: WasmTenjiEngine,
+  ): Promise<void> => {
+    if (eng.hasMecariModel()) {
+      return Promise.resolve();
+    }
+    if (mecariModelPromise !== null) {
+      return mecariModelPromise;
+    }
+    mecariModelPromise = (async () => {
+      let decompressor: WasmStreamingXzDecompressor | null = null;
+      try {
+        const {response, cacheDone} = await openAssetResponse(
+          MECARI_TENJI_FILENAME,
+        );
+        decompressor = new mod.StreamingXzDecompressor();
+        const activeDec = decompressor;
+        await readResponseWithProgress(
+          response,
+          MECARI_TENJI_FILENAME,
+          progress,
+          (chunk) => {
+            withWasmBytes(mod, chunk, (ptr, len) => {
+              checkWasmStatus(
+                activeDec.feedChunkPtr(ptr, len),
+                `Decompressing ${MECARI_TENJI_FILENAME}`,
+              );
+            });
+          },
+        );
+        await cacheDone;
+        progress.show(`Initializing ${MECARI_TENJI_FILENAME}…`, 1);
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => resolve());
+        });
+        checkWasmStatus(
+          eng.loadMecariModelFromDecompressor(activeDec),
+          `Initializing ${MECARI_TENJI_FILENAME}`,
+        );
+      } catch (err: unknown) {
+        mecariModelPromise = null;
+        throw err;
+      } finally {
+        if (decompressor !== null) {
+          decompressor.delete();
+        }
+      }
+    })();
+    return mecariModelPromise;
+  };
+
+  const probeJapaneseModelsAvailable = async (): Promise<boolean> => {
+    const cache = await openModelCache();
+    const checkAsset = async (filename: string): Promise<boolean> => {
+      const url = resolveModelAssetUrl(filename);
+      try {
+        const resp = await fetch(url, {method: 'HEAD'});
+        if (resp.ok) {
+          return true;
+        }
+      } catch {
+        // Fall back to CacheStorage check when offline.
+      }
+      if (cache !== null) {
+        try {
+          const cached = await cache.match(url);
+          if (cached) {
+            return true;
+          }
+        } catch {
+          // Ignore CacheStorage lookup errors.
+        }
+      }
+      return false;
+    };
+    const [hasMecari, hasWs] = await Promise.all([
+      checkAsset(MECARI_TENJI_FILENAME),
+      checkAsset(WHITESPACE_MODEL_FILENAME),
+    ]);
+    return hasMecari && hasWs;
+  };
+
+  const applyJapaneseModeAvailability = (jaModelsAvailable: boolean): void => {
+    const jaRadio = form.querySelector<HTMLInputElement>(
+      'input[type="radio"][name="mode"][value="ja_to_tenji"]',
+    );
+    if (!jaRadio) {
+      return;
+    }
+    const isLoadedOrAvailable =
+      jaModelsAvailable ||
+      Boolean(engine && engine.isJapaneseToTenjiReady()) ||
+      activeMode === 'ja_to_tenji';
+    jaRadio.disabled = !isLoadedOrAvailable;
+    const pillLabel = jaRadio.closest('label');
+    if (pillLabel) {
+      pillLabel.title = isLoadedOrAvailable
+        ? ''
+        : navigator.onLine === false
+          ? 'Models not cached for offline use'
+          : 'Unavailable in local ./models/ directory';
+    }
+  };
+
+  const runConversion = async (): Promise<void> => {
+    if (wasmModule === null || engine === null) {
+      return;
+    }
+    const seq = ++requestSequence;
+    activeMode = getSelectedMode(form);
+    const modeSpec = getModeSpec(activeMode);
+    const rawInput = inputTextArea.value;
+
+    clearError();
+    updateModeChrome(activeMode);
+    syncUrlFromState(
+      activeMode,
+      rawInput,
+      fineAlignCheckbox.checked,
+      showKanaCheckbox.checked,
+      highlightSpacesCheckbox.checked,
+      showInternals,
+    );
+
+    if (rawInput.length === 0) {
+      if (activeMode !== 'ja_to_tenji' || engine.isJapaneseToTenjiReady()) {
+        progress.setReady(modeSpec);
+      }
+      clearOutputs();
+      return;
+    }
+
+    // Rule-based modes (`Kana -> Tenji` and `Tenji -> Hiragana`) execute
+    // immediately without waiting for or downloading any external model files!
+    if (activeMode === 'kana_to_tenji' || activeMode === 'tenji_to_kana') {
+      progress.setReady(modeSpec);
+      const statusOrRes =
+        activeMode === 'kana_to_tenji'
+          ? wasmModule.TenjiWebDemoEngine.convertKanaToTenji(rawInput)
+          : wasmModule.TenjiWebDemoEngine.convertTenjiToHiragana(rawInput);
+      try {
+        if (!statusOrRes.ok) {
+          const status = statusOrRes.status;
+          try {
+            showError(`Conversion failed: ${status.message}`);
+          } finally {
+            status.delete();
+          }
+          clearOutputs();
+          return;
+        }
+        const convRes = statusOrRes.value;
+        try {
+          const outputText = convRes.output;
+          const supportedPrefixBytes = convRes.supportedPrefixBytes;
+          const edits = convRes.edits;
+          let spans: readonly EditSpan[] = [];
+          try {
+            spans = extractEditSpans(edits, showError).spans;
+          } finally {
+            edits.delete();
+          }
+
+          clearHighlights();
+          resetCopyButtons();
+          elementsByGroupId.clear();
+          latestPrimaryText = outputText;
+          latestSpacedKanaText = '';
+          latestInternalsData = null;
+          internalsDomDirty = false;
+
+          const twoWay = buildTwoWayAlignment(rawInput, outputText, spans);
+          renderTrackSegments(primaryOutput, twoWay.targetSegments);
+          renderTrackSegments(sourceAlignOutput, twoWay.sourceSegments);
+          spacedKanaOutput.replaceChildren();
+          spacedKanaRow.classList.add('tenji-hidden');
+
+          const inputUtf8Len = textEncoder.encode(rawInput).byteLength;
+          if (
+            activeMode === 'kana_to_tenji' &&
+            supportedPrefixBytes < inputUtf8Len
+          ) {
+            outputNote.textContent =
+              'Unsupported characters (such as kanji) were omitted. Switch to Japanese → Tenji mode to convert kanji.';
+            outputNote.classList.remove('tenji-hidden');
+          } else {
+            outputNote.textContent = '';
+            outputNote.classList.add('tenji-hidden');
+          }
+
+          outputSection.classList.remove('tenji-hidden');
+          applyInternalsVisibility();
+        } finally {
+          convRes.delete();
+        }
+      } finally {
+        statusOrRes.delete();
+      }
+      return;
+    }
+
+    // `Japanese -> Tenji` mode: stream & cache required models on demand.
+    try {
+      if (fineAlignCheckbox.checked) {
+        await ensurePronAlignerLoaded(wasmModule, engine);
+      }
+      await ensureWhitespaceModelLoaded(wasmModule, engine);
+      await ensureMecariModelLoaded(wasmModule, engine);
+      if (seq !== requestSequence) {
+        return;
+      }
+      progress.setReady(modeSpec);
+
+      const statusOrRes = engine.convertJapaneseToTenji(
+        rawInput,
+        fineAlignCheckbox.checked,
+      );
+      try {
+        if (!statusOrRes.ok) {
+          const status = statusOrRes.status;
+          try {
+            showError(`Conversion failed: ${status.message}`);
+          } finally {
+            status.delete();
+          }
+          clearOutputs();
+          return;
+        }
+
+        const res = statusOrRes.value;
+        try {
+          const normalizedText = res.normalizedText;
+          const hasNormalizationChanges = Boolean(res.hasNormalizationChanges);
+          const spacedKana = res.spacedKana;
+          const tenji = res.tenji;
+          const latticeJson = res.latticeJson;
+          const whitespaceDiagnostics = res.whitespaceDiagnostics;
+
+          let normEditSpans: readonly EditSpan[] = [];
+          let normChangeCount = 0;
+          if (hasNormalizationChanges) {
+            const normEdits = res.normalizationEdits;
+            try {
+              const extracted = extractEditSpans(normEdits, showError);
+              normEditSpans = extracted.spans;
+              normChangeCount = extracted.changeCount;
+            } finally {
+              normEdits.delete();
+            }
+          }
+
+          let jaToKanaSpans: readonly EditSpan[] = [];
+          const jaToKanaEdits = res.jaToKanaEdits;
+          try {
+            jaToKanaSpans = extractEditSpans(jaToKanaEdits, showError).spans;
+          } finally {
+            jaToKanaEdits.delete();
+          }
+
+          let kanaToTenjiSpans: readonly EditSpan[] = [];
+          const kanaToTenjiEdits = res.kanaToTenjiEdits;
+          try {
+            kanaToTenjiSpans = extractEditSpans(
+              kanaToTenjiEdits,
+              showError,
+            ).spans;
+          } finally {
+            kanaToTenjiEdits.delete();
+          }
+
+          clearHighlights();
+          resetCopyButtons();
+          elementsByGroupId.clear();
+          latestPrimaryText = tenji;
+          latestSpacedKanaText = spacedKana;
+
+          const threeWay = buildThreeWayAlignment(
+            rawInput,
+            spacedKana,
+            tenji,
+            jaToKanaSpans,
+            kanaToTenjiSpans,
+          );
+          renderTrackSegments(primaryOutput, threeWay.tenjiSegments);
+          renderTrackSegments(spacedKanaOutput, threeWay.kanaSegments);
+          renderTrackSegments(sourceAlignOutput, threeWay.sourceSegments);
+
+          spacedKanaRow.classList.toggle(
+            'tenji-hidden',
+            !showKanaCheckbox.checked,
+          );
+          outputNote.textContent = '';
+          outputNote.classList.add('tenji-hidden');
+          outputSection.classList.remove('tenji-hidden');
+
+          latestInternalsData = {
+            rawInput,
+            normalizedText,
+            hasNormalizationChanges,
+            normEditSpans,
+            normChangeCount,
+            latticeJson,
+            whitespaceDecisions: parseWhitespaceDiagnostics(
+              whitespaceDiagnostics,
+            ),
+          };
+          internalsDomDirty = true;
+          applyInternalsVisibility();
+        } finally {
+          res.delete();
+        }
+      } finally {
+        statusOrRes.delete();
+      }
+    } catch (err: unknown) {
+      if (seq === requestSequence) {
+        progress.setReady(modeSpec);
+        showError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
+
+  updateModeChrome(activeMode);
+
+  try {
+    progress.show('Loading Tenji WebAssembly runtime…', null);
+    const [loadedWasm, jaModelsAvailable] = await Promise.all([
+      loadTenjiWasm(),
+      probeJapaneseModelsAvailable(),
+    ]);
+    wasmModule = loadedWasm;
+    engine = new wasmModule.TenjiWebDemoEngine();
+
+    if (
+      !jaModelsAvailable &&
+      !initialUrlState.hasExplicitModeParam &&
+      activeMode === 'ja_to_tenji'
+    ) {
+      activeMode = 'kana_to_tenji';
+      setSelectedMode(form, activeMode);
+      if (!userEditedInput) {
+        inputTextArea.value = getModeSpec(activeMode).defaultSample;
+      }
+    }
+    applyJapaneseModeAvailability(jaModelsAvailable);
+
+    const refreshModelAvailability = (): void => {
+      void probeJapaneseModelsAvailable().then((available) => {
+        applyJapaneseModeAvailability(available);
+      });
+    };
+    window.addEventListener('online', refreshModelAvailability);
+    window.addEventListener('offline', refreshModelAvailability);
+
+    clearInputBtn.addEventListener('click', () => {
+      userEditedInput = true;
+      inputTextArea.value = '';
+      syncUrlFromState(
+        activeMode,
+        '',
+        fineAlignCheckbox.checked,
+        showKanaCheckbox.checked,
+        highlightSpacesCheckbox.checked,
+        showInternals,
+      );
+      clearOutputs();
+      inputTextArea.focus();
+    });
+
+    copyOutputBtn.addEventListener('click', () => {
+      void (async () => {
+        try {
+          await copyTextToClipboard(latestPrimaryText);
+          if (copyOutputTimer !== null) {
+            window.clearTimeout(copyOutputTimer);
+          }
+          copyOutputBtn.textContent = 'Copied!';
+          copyOutputBtn.classList.add('is-copied');
+          copyOutputTimer = window.setTimeout(() => {
+            copyOutputBtn.textContent = 'Copy';
+            copyOutputBtn.classList.remove('is-copied');
+            copyOutputTimer = null;
+          }, 1500);
+        } catch (err: unknown) {
+          showError(
+            `Failed to copy output: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      })();
+    });
+
+    copyKanaBtn.addEventListener('click', () => {
+      void (async () => {
+        try {
+          await copyTextToClipboard(latestSpacedKanaText);
+          if (copyKanaTimer !== null) {
+            window.clearTimeout(copyKanaTimer);
+          }
+          copyKanaBtn.textContent = 'Copied!';
+          copyKanaBtn.classList.add('is-copied');
+          copyKanaTimer = window.setTimeout(() => {
+            copyKanaBtn.textContent = 'Copy kana';
+            copyKanaBtn.classList.remove('is-copied');
+            copyKanaTimer = null;
+          }, 1500);
+        } catch (err: unknown) {
+          showError(
+            `Failed to copy kana: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      })();
+    });
+
+    internalsToggleBtn.addEventListener('click', () => {
+      showInternals = !showInternals;
+      applyInternalsVisibility();
+      syncUrlFromState(
+        activeMode,
+        inputTextArea.value,
+        fineAlignCheckbox.checked,
+        showKanaCheckbox.checked,
+        highlightSpacesCheckbox.checked,
+        showInternals,
+      );
+    });
+
+    inputTextArea.addEventListener('input', () => {
+      userEditedInput = !isBuiltInSample(inputTextArea.value);
+      void runConversion();
+    });
+
+    form.addEventListener('change', (event: Event) => {
+      if (
+        event.target instanceof HTMLInputElement &&
+        event.target.name === 'mode'
+      ) {
+        const nextMode = getSelectedMode(form);
+        if (!userEditedInput || isBuiltInSample(inputTextArea.value)) {
+          inputTextArea.value = getModeSpec(nextMode).defaultSample;
+          userEditedInput = false;
+        }
+      }
+      void runConversion();
+    });
+
+    outputToolbar.addEventListener('change', (event: Event) => {
+      if (event.target === showKanaCheckbox) {
+        spacedKanaRow.classList.toggle(
+          'tenji-hidden',
+          activeMode !== 'ja_to_tenji' || !showKanaCheckbox.checked,
+        );
+        syncUrlFromState(
+          activeMode,
+          inputTextArea.value,
+          fineAlignCheckbox.checked,
+          showKanaCheckbox.checked,
+          highlightSpacesCheckbox.checked,
+          showInternals,
+        );
+        return;
+      }
+      if (event.target === highlightSpacesCheckbox) {
+        outputBody.classList.toggle(
+          'show-spaces',
+          highlightSpacesCheckbox.checked,
+        );
+        syncUrlFromState(
+          activeMode,
+          inputTextArea.value,
+          fineAlignCheckbox.checked,
+          showKanaCheckbox.checked,
+          highlightSpacesCheckbox.checked,
+          showInternals,
+        );
+        return;
+      }
+      void runConversion();
+    });
+
+    form.addEventListener('submit', (event: Event) => {
+      event.preventDefault();
+      void runConversion();
+    });
+
+    window.addEventListener('popstate', () => {
+      const popped = populateStateFromUrl(
+        form,
+        inputTextArea,
+        fineAlignCheckbox,
+        showKanaCheckbox,
+        highlightSpacesCheckbox,
+      );
+      activeMode = popped.mode;
+      userEditedInput = popped.hasExplicitInputParam;
+      showInternals = popped.showInternals;
+      updateModeChrome(activeMode);
+      void runConversion();
+    });
+
+    await runConversion();
+  } catch (err: unknown) {
+    loadingStatusDot.classList.remove('is-loading');
+    progressBar.classList.remove('is-active');
+    showError(
+      `Failed to initialize Tenji WebAssembly demo: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+});

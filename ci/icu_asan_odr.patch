@@ -1,0 +1,25 @@
+--- a/icu4c/source/i18n/BUILD.bazel
++++ b/icu4c/source/i18n/BUILD.bazel
+@@ -55,22 +55,7 @@
+     includes = ["."],
+     deps = [
+         ":headers",
+-        ":uclean_i18n",
+-        "//icu4c/source/common:bytestream",
+-        "//icu4c/source/common:normalizer2",
+         "//icu4c/source/common:platform",
+-        "//icu4c/source/common:propname",
+-        "//icu4c/source/common:resourcebundle",
+-        "//icu4c/source/common:service_registration",
+-        "//icu4c/source/common:ucharstrieiterator",
+-        "//icu4c/source/common:uiter",
+-        "//icu4c/source/common:ulist",
+-        "//icu4c/source/common:unifiedcache",
+-        "//icu4c/source/common:uset",
+-        "//icu4c/source/common:usetiter",
+-        "//icu4c/source/common:utrie2",
+-        "//icu4c/source/common:uvector32",
+-        "//icu4c/source/common:uvector64",
+     ],
+     local_defines = [
+         "U_I18N_IMPLEMENTATION",
