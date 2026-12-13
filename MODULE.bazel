@@ -19,9 +19,9 @@ module(
 
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
-bazel_dep(name = "rules_cc", version = "0.2.26")
+bazel_dep(name = "rules_cc", version = "0.2.30")
 bazel_dep(name = "rules_license", version = "1.0.0")
-bazel_dep(name = "rules_shell", version = "0.8.0")
+bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_proto", version = "7.1.0")
 bazel_dep(name = "re2", version = "2025-11-05.bcr.1")
 bazel_dep(name = "abseil-cpp", version = "20260817.0")
@@ -31,12 +31,12 @@ bazel_dep(name = "mecari", version = "0.0.0")
 bazel_dep(name = "flatbuffers", version = "25.12.19.bcr.1")
 bazel_dep(name = "icu", version = "78.2.bcr.3")
 bazel_dep(name = "xz", version = "5.4.5.bcr.9")
-bazel_dep(name = "emsdk", version = "5.0.4")
-bazel_dep(name = "rules_python", version = "1.8.4")
+bazel_dep(name = "emsdk", version = "7.0.5")
+bazel_dep(name = "rules_python", version = "2.5.2")
 
 # Dev dependencies.
 bazel_dep(name = "googletest", version = "1.18.0.bcr.1", dev_dependency = True)
-bazel_dep(name = "google_benchmark", version = "1.9.5", dev_dependency = True)
+bazel_dep(name = "google_benchmark", version = "1.10.0", dev_dependency = True)
 bazel_dep(name = "protobuf-matchers", version = "0.1.2", dev_dependency = True)
 bazel_dep(name = "docker_toolchain", version = "0.1", dev_dependency = True)
 
@@ -72,18 +72,16 @@ single_version_override(
 # Pin abseil-cpp to a commit compatible with gloop.
 git_override(
     module_name = "abseil-cpp",
-    commit = "e92c357f19dfd9c2390d388aaa98e72adb2abac0",
+    commit = "eff33cfb3b55efb344cd6f82cbebde6335c0175c",
     remote = "https://github.com/abseil/abseil-cpp",
 )
 
-# Pin gloop to a commit that exports required targets, expose
-# google_benchmark to dependent modules, and allow Emscripten WASM builds
-# of portable gloop libraries used by the web demo.
+# Pin gloop to a commit that exports required targets and allow Emscripten
+# WASM builds of portable gloop libraries used by the web demo.
 git_override(
     module_name = "gloop",
-    commit = "c26a6fedb616e9660113d83fdb9c7e0cf7f34d89",
+    commit = "a6633c520b1324de046a5b55cd3662aaa20e379f",
     patch_cmds = [
-        "sed -i '/google_benchmark/s/, dev_dependency = True//' MODULE.bazel",
         "sed -i 's/^#if !defined(_WIN32)$/#if !defined(_WIN32) \\&\\& !defined(__wasm__)/' gloop/base/sysinfo.cc",
     ],
     patch_strip = 1,
@@ -93,19 +91,19 @@ git_override(
 
 git_override(
     module_name = "subako_nlp",
-    commit = "dd8a8503b89a698cacf761ce489f62c8655f1676",
+    commit = "28bdd875011570306442d9a08feae1bf45266dcf",
     remote = "https://github.com/google/subako-nlp.git",
 )
 
 git_override(
     module_name = "mecari",
-    commit = "e20ad7d19004aa04ba8f813f8ac28ba14533189d",
+    commit = "b4318e17e7324275c690480b051b66405d36da92",
     remote = "https://github.com/google/mecari.git",
 )
 
 git_override(
     module_name = "tcmalloc",
-    commit = "d2d40a163c32a1667a125cac232c187febc31ba5",
+    commit = "0c30c0f90303784ddcee8f7e9311bf5574f888f7",
     patch_cmds = [
         "sed -i 's/^#ifndef __linux__$/#if !defined(__linux__) \\&\\& !defined(__EMSCRIPTEN__)/' tcmalloc/internal/config.h",
         "sed -i '/\"\\/\\/tcmalloc:llvm\": TCMALLOC_LLVM_FLAGS,/a\\    \"@platforms//os:emscripten\": TCMALLOC_LLVM_FLAGS,' tcmalloc/copts.bzl",
