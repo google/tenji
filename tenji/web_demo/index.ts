@@ -156,6 +156,18 @@ const MECARI_TENJI_FILENAME = 'mecari_tenji.bin.xz';
 const WHITESPACE_MODEL_FILENAME = 'ja_tenji_whitespace.bin';
 const PRON_ALIGNER_FILENAME = 'mecari_pron_aligner.bin';
 const MODEL_CACHE_NAME = 'tenji-models-v1';
+const HEAD_TIMEOUT_MS = 3000;
+const CACHED_GET_TIMEOUT_MS = 5000;
+const HEAD_CACHE_TTL_MS = 30_000;
+const NETWORK_BACKOFF_MS = 15_000;
+
+interface CachedHeadEntry {
+  readonly response: Response;
+  readonly fetchedAtMs: number;
+}
+
+const recentHeadResponses = new Map<string, CachedHeadEntry>();
+let modelNetworkFallbackUntilMs = 0;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -226,13 +238,107 @@ function isCachedResponseFresh(cached: Response, headResp: Response): boolean {
   return false;
 }
 
+class HttpStatusError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 interface OpenedAssetResponse {
   readonly response: Response;
+  readonly fromCache: boolean;
   readonly cacheDone: Promise<void>;
+}
+
+interface OpenAssetOptions {
+  readonly optional?: boolean;
+}
+
+function isLoopbackUrl(url: string): boolean {
+  try {
+    const hostname = new URL(url).hostname;
+    return (
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      hostname === '[::1]' ||
+      hostname === '::1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isOfflineForUrl(url: string): boolean {
+  return navigator.onLine === false && !isLoopbackUrl(url);
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+  try {
+    return await fetch(url, {...init, signal: controller.signal});
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function consumeRecentHeadResponse(url: string): Response | null {
+  const recent = recentHeadResponses.get(url);
+  if (recent === undefined) {
+    return null;
+  }
+  recentHeadResponses.delete(url);
+  if (Date.now() - recent.fetchedAtMs < HEAD_CACHE_TTL_MS) {
+    return recent.response;
+  }
+  return null;
+}
+
+async function probeHeadResponse(
+  url: string,
+  cacheForReuse: boolean,
+): Promise<Response> {
+  let resp: Response;
+  try {
+    resp = await fetchWithTimeout(
+      url,
+      {method: 'HEAD', cache: 'no-store'},
+      HEAD_TIMEOUT_MS,
+    );
+  } catch (err: unknown) {
+    modelNetworkFallbackUntilMs = Date.now() + NETWORK_BACKOFF_MS;
+    recentHeadResponses.delete(url);
+    throw err;
+  }
+  if (resp.ok) {
+    modelNetworkFallbackUntilMs = 0;
+    if (cacheForReuse) {
+      recentHeadResponses.set(url, {response: resp, fetchedAtMs: Date.now()});
+    }
+  } else {
+    if (resp.status >= 500 || resp.status === 429) {
+      modelNetworkFallbackUntilMs = Date.now() + NETWORK_BACKOFF_MS;
+    }
+    recentHeadResponses.delete(url);
+  }
+  return resp;
 }
 
 async function openAssetResponse(
   filename: string,
+  options: OpenAssetOptions = {},
 ): Promise<OpenedAssetResponse> {
   const url = resolveModelAssetUrl(filename);
   const cache = await openModelCache();
@@ -246,39 +352,115 @@ async function openAssetResponse(
   }
 
   if (cached !== null) {
-    try {
-      const headResp = await fetch(url, {method: 'HEAD', cache: 'no-store'});
-      if (headResp.ok && isCachedResponseFresh(cached, headResp)) {
-        return {response: cached, cacheDone: Promise.resolve()};
-      }
-    } catch {
-      // Offline: serve the previously cached model response.
-      return {response: cached, cacheDone: Promise.resolve()};
+    if (isOfflineForUrl(url)) {
+      return {
+        response: cached,
+        fromCache: true,
+        cacheDone: Promise.resolve(),
+      };
     }
+    const recentHead = consumeRecentHeadResponse(url);
+    if (recentHead !== null) {
+      if (isCachedResponseFresh(cached, recentHead)) {
+        return {
+          response: cached,
+          fromCache: true,
+          cacheDone: Promise.resolve(),
+        };
+      }
+    } else if (Date.now() < modelNetworkFallbackUntilMs) {
+      return {
+        response: cached,
+        fromCache: true,
+        cacheDone: Promise.resolve(),
+      };
+    } else {
+      try {
+        const headResp = await probeHeadResponse(url, false);
+        if (headResp.ok) {
+          if (isCachedResponseFresh(cached, headResp)) {
+            return {
+              response: cached,
+              fromCache: true,
+              cacheDone: Promise.resolve(),
+            };
+          }
+        } else if (headResp.status >= 500 || headResp.status === 429) {
+          return {
+            response: cached,
+            fromCache: true,
+            cacheDone: Promise.resolve(),
+          };
+        }
+      } catch {
+        // Offline or timed out: serve the previously cached model response.
+        return {
+          response: cached,
+          fromCache: true,
+          cacheDone: Promise.resolve(),
+        };
+      }
+    }
+  } else if (
+    options.optional &&
+    (isOfflineForUrl(url) || Date.now() < modelNetworkFallbackUntilMs)
+  ) {
+    throw new Error(
+      `Skipping optional model asset "${filename}" while offline.`,
+    );
   }
 
+  recentHeadResponses.delete(url);
   let response: Response;
   try {
-    response = await fetch(url, {cache: 'no-store'});
+    response =
+      cached !== null || options.optional
+        ? await fetchWithTimeout(
+            url,
+            {cache: 'no-store'},
+            CACHED_GET_TIMEOUT_MS,
+          )
+        : await fetch(url, {cache: 'no-store'});
   } catch (err: unknown) {
+    modelNetworkFallbackUntilMs = Date.now() + NETWORK_BACKOFF_MS;
     if (cached !== null) {
-      return {response: cached, cacheDone: Promise.resolve()};
+      return {
+        response: cached,
+        fromCache: true,
+        cacheDone: Promise.resolve(),
+      };
     }
     throw err;
   }
-  if (!response.ok) {
+  if (response.status !== 200) {
+    if (response.status >= 500 || response.status === 429) {
+      modelNetworkFallbackUntilMs = Date.now() + NETWORK_BACKOFF_MS;
+      if (cached !== null) {
+        await response.body?.cancel().catch(() => {});
+        return {
+          response: cached,
+          fromCache: true,
+          cacheDone: Promise.resolve(),
+        };
+      }
+    }
+    await response.body?.cancel().catch(() => {});
     const statusDetail = response.statusText
       ? `${response.status} (${response.statusText})`
       : `${response.status}`;
-    throw new Error(
+    throw new HttpStatusError(
+      response.status,
       `Model asset "${filename}" was not found at ${url} (HTTP ${statusDetail}).`,
     );
   }
+  modelNetworkFallbackUntilMs = 0;
   const cacheDone =
     cache !== null
-      ? cache.put(url, response.clone()).catch(() => {})
+      ? cache.put(url, response.clone()).catch((err: unknown) => {
+          console.warn(`Failed to cache model asset "${filename}":`, err);
+        })
       : Promise.resolve();
-  return {response, cacheDone};
+  return {response, fromCache: false, cacheDone};
 }
 
 function registerServiceWorker(): void {
@@ -364,16 +546,25 @@ async function readResponseWithProgress(
   label: string,
   progress: ProgressPresenter,
   onChunk: (chunk: Uint8Array) => void,
+  fromCache = false,
 ): Promise<void> {
+  const contentEncoding = (response.headers.get('Content-Encoding') ?? '')
+    .trim()
+    .toLowerCase();
+  const isEncodedStream =
+    contentEncoding.length > 0 && contentEncoding !== 'identity';
   const contentLengthHeader = response.headers.get('Content-Length');
   const totalBytes =
-    contentLengthHeader !== null && contentLengthHeader.trim() !== ''
+    !isEncodedStream &&
+    contentLengthHeader !== null &&
+    contentLengthHeader.trim() !== ''
       ? Number(contentLengthHeader)
       : 0;
   const hasValidTotal = Number.isInteger(totalBytes) && totalBytes > 0;
+  const verb = fromCache ? 'Loading cached' : 'Downloading';
 
   if (!response.body) {
-    progress.show(`Downloading ${label}…`, null);
+    progress.show(`${verb} ${label}…`, null);
     const buf = new Uint8Array(await response.arrayBuffer());
     onChunk(buf);
     return;
@@ -383,35 +574,42 @@ async function readResponseWithProgress(
   let receivedBytes = 0;
   progress.show(
     hasValidTotal
-      ? `Downloading ${label}… 0.0 / ${formatMegabytes(totalBytes)} (0%)`
-      : `Downloading ${label}…`,
+      ? `${verb} ${label}… ${formatMegabytes(0)} / ${formatMegabytes(
+          totalBytes,
+        )} (0%)`
+      : `${verb} ${label}…`,
     hasValidTotal ? 0 : null,
   );
 
-  while (true) {
-    const {done, value} = await reader.read();
-    if (done) {
-      break;
-    }
-    if (value && value.byteLength > 0) {
-      receivedBytes += value.byteLength;
-      onChunk(value);
-      if (hasValidTotal) {
-        const fraction = Math.min(1, receivedBytes / totalBytes);
-        const pct = Math.round(fraction * 100);
-        progress.show(
-          `Loading ${label}… ${formatMegabytes(receivedBytes)} / ${formatMegabytes(
-            totalBytes,
-          )} (${pct}%)`,
-          fraction,
-        );
-      } else {
-        progress.show(
-          `Loading ${label}… ${formatMegabytes(receivedBytes)}`,
-          null,
-        );
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value && value.byteLength > 0) {
+        receivedBytes += value.byteLength;
+        onChunk(value);
+        if (hasValidTotal && receivedBytes <= totalBytes) {
+          const fraction = Math.min(1, receivedBytes / totalBytes);
+          const pct = Math.round(fraction * 100);
+          progress.show(
+            `${verb} ${label}… ${formatMegabytes(receivedBytes)} / ${formatMegabytes(
+              totalBytes,
+            )} (${pct}%)`,
+            fraction,
+          );
+        } else {
+          progress.show(
+            `${verb} ${label}… ${formatMegabytes(receivedBytes)}`,
+            null,
+          );
+        }
       }
     }
+  } catch (err: unknown) {
+    await reader.cancel().catch(() => {});
+    throw err;
   }
 }
 
@@ -419,13 +617,20 @@ async function readResponseBytesWithProgress(
   response: Response,
   label: string,
   progress: ProgressPresenter,
+  fromCache = false,
 ): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let totalLen = 0;
-  await readResponseWithProgress(response, label, progress, (chunk) => {
-    chunks.push(chunk);
-    totalLen += chunk.byteLength;
-  });
+  await readResponseWithProgress(
+    response,
+    label,
+    progress,
+    (chunk) => {
+      chunks.push(chunk);
+      totalLen += chunk.byteLength;
+    },
+    fromCache,
+  );
   const merged = new Uint8Array(totalLen);
   let offset = 0;
   for (const chunk of chunks) {
@@ -638,8 +843,10 @@ interface CachedInternalsData {
 }
 
 function getSelectedMode(form: HTMLFormElement): DemoMode {
-  const formData = new FormData(form);
-  const raw = formData.get('mode');
+  const checked = form.querySelector<HTMLInputElement>(
+    'input[type="radio"][name="mode"]:checked',
+  );
+  const raw = checked?.value ?? null;
   if (
     raw === 'ja_to_tenji' ||
     raw === 'kana_to_tenji' ||
@@ -900,6 +1107,8 @@ window.addEventListener('DOMContentLoaded', async () => {
   let mecariModelPromise: Promise<void> | null = null;
   let whitespaceModelPromise: Promise<void> | null = null;
   let pronAlignerPromise: Promise<void> | null = null;
+  let pronAlignerRetryAfterMs = 0;
+  let pronAlignerEpoch = 0;
   let requestSequence = 0;
 
   let latestPrimaryText = '';
@@ -1162,25 +1371,46 @@ window.addEventListener('DOMContentLoaded', async () => {
     whitespaceSection.classList.add('tenji-hidden');
   };
 
+  const hasInFlightModelLoad = (): boolean =>
+    mecariModelPromise !== null ||
+    whitespaceModelPromise !== null ||
+    pronAlignerPromise !== null;
+
+  const japaneseModelProgress: ProgressPresenter = {
+    show(message: string, fraction: number | null): void {
+      if (getSelectedMode(form) === 'ja_to_tenji') {
+        progress.show(message, fraction);
+      }
+    },
+    setReady(modeSpec: ModeSpec): void {
+      if (getSelectedMode(form) === 'ja_to_tenji') {
+        progress.setReady(modeSpec);
+      }
+    },
+  };
+
   const ensurePronAlignerLoaded = (
     mod: TenjiWasmModule,
     eng: WasmTenjiEngine,
   ): Promise<void> => {
-    if (eng.hasPronAligner()) {
+    if (eng.hasPronAligner() || Date.now() < pronAlignerRetryAfterMs) {
       return Promise.resolve();
     }
     if (pronAlignerPromise !== null) {
       return pronAlignerPromise;
     }
+    const attemptEpoch = pronAlignerEpoch;
     pronAlignerPromise = (async () => {
       try {
-        const {response, cacheDone} = await openAssetResponse(
+        const {response, fromCache, cacheDone} = await openAssetResponse(
           PRON_ALIGNER_FILENAME,
+          {optional: true},
         );
         const bytes = await readResponseBytesWithProgress(
           response,
           PRON_ALIGNER_FILENAME,
-          progress,
+          japaneseModelProgress,
+          fromCache,
         );
         await cacheDone;
         withWasmBytes(mod, bytes, (ptr, len) => {
@@ -1189,9 +1419,21 @@ window.addEventListener('DOMContentLoaded', async () => {
             `Loading ${PRON_ALIGNER_FILENAME}`,
           );
         });
-      } catch {
+      } catch (err: unknown) {
         // PronAligner is optional (`JapaneseToTenjiConverter` falls back to
-        // subnode alignment when unavailable); allow retry on next attempt.
+        // subnode alignment when unavailable). Suppress per-keystroke retries:
+        // latch until `online` on permanent 4xx, or back off on transient errors.
+        if (attemptEpoch === pronAlignerEpoch) {
+          const isPermanentMissing =
+            err instanceof HttpStatusError &&
+            err.status >= 400 &&
+            err.status < 500 &&
+            err.status !== 429;
+          pronAlignerRetryAfterMs = isPermanentMissing
+            ? Number.POSITIVE_INFINITY
+            : Date.now() + NETWORK_BACKOFF_MS;
+        }
+      } finally {
         pronAlignerPromise = null;
       }
     })();
@@ -1210,13 +1452,14 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
     whitespaceModelPromise = (async () => {
       try {
-        const {response, cacheDone} = await openAssetResponse(
+        const {response, fromCache, cacheDone} = await openAssetResponse(
           WHITESPACE_MODEL_FILENAME,
         );
         const bytes = await readResponseBytesWithProgress(
           response,
           WHITESPACE_MODEL_FILENAME,
-          progress,
+          japaneseModelProgress,
+          fromCache,
         );
         await cacheDone;
         withWasmBytes(mod, bytes, (ptr, len) => {
@@ -1225,9 +1468,8 @@ window.addEventListener('DOMContentLoaded', async () => {
             `Loading ${WHITESPACE_MODEL_FILENAME}`,
           );
         });
-      } catch (err: unknown) {
+      } finally {
         whitespaceModelPromise = null;
-        throw err;
       }
     })();
     return whitespaceModelPromise;
@@ -1246,7 +1488,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     mecariModelPromise = (async () => {
       let decompressor: WasmStreamingXzDecompressor | null = null;
       try {
-        const {response, cacheDone} = await openAssetResponse(
+        const {response, fromCache, cacheDone} = await openAssetResponse(
           MECARI_TENJI_FILENAME,
         );
         decompressor = new mod.StreamingXzDecompressor();
@@ -1254,7 +1496,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         await readResponseWithProgress(
           response,
           MECARI_TENJI_FILENAME,
-          progress,
+          japaneseModelProgress,
           (chunk) => {
             withWasmBytes(mod, chunk, (ptr, len) => {
               checkWasmStatus(
@@ -1263,20 +1505,34 @@ window.addEventListener('DOMContentLoaded', async () => {
               );
             });
           },
+          fromCache,
         );
         await cacheDone;
-        progress.show(`Initializing ${MECARI_TENJI_FILENAME}…`, 1);
+        japaneseModelProgress.show(`Initializing ${MECARI_TENJI_FILENAME}…`, 1);
         await new Promise<void>((resolve) => {
-          requestAnimationFrame(() => resolve());
+          let settled = false;
+          let rafId = 0;
+          const finish = (): void => {
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          };
+          const timer = window.setTimeout(() => {
+            window.cancelAnimationFrame(rafId);
+            finish();
+          }, 50);
+          rafId = window.requestAnimationFrame(() => {
+            window.clearTimeout(timer);
+            finish();
+          });
         });
         checkWasmStatus(
           eng.loadMecariModelFromDecompressor(activeDec),
           `Initializing ${MECARI_TENJI_FILENAME}`,
         );
-      } catch (err: unknown) {
-        mecariModelPromise = null;
-        throw err;
       } finally {
+        mecariModelPromise = null;
         if (decompressor !== null) {
           decompressor.delete();
         }
@@ -1285,46 +1541,80 @@ window.addEventListener('DOMContentLoaded', async () => {
     return mecariModelPromise;
   };
 
-  const probeJapaneseModelsAvailable = async (): Promise<boolean> => {
-    const cache = await openModelCache();
-    const checkAsset = async (filename: string): Promise<boolean> => {
-      const url = resolveModelAssetUrl(filename);
-      try {
-        const resp = await fetch(url, {method: 'HEAD'});
-        if (resp.ok) {
+  interface JapaneseModelProbeResult {
+    readonly available: boolean;
+    readonly allNetworkFailed: boolean;
+  }
+
+  const probeJapaneseModelsAvailable =
+    async (): Promise<JapaneseModelProbeResult> => {
+      const cache = await openModelCache();
+      let anyNetworkSucceeded = false;
+      const checkAsset = async (
+        filename: string,
+        isLoadedInEngine: boolean,
+      ): Promise<boolean> => {
+        const url = resolveModelAssetUrl(filename);
+        if (!isOfflineForUrl(url)) {
+          try {
+            const resp = await probeHeadResponse(url, true);
+            if (resp.ok || resp.status === 405 || resp.status === 501) {
+              anyNetworkSucceeded = true;
+              return true;
+            }
+            if (resp.status < 500 && resp.status !== 429) {
+              anyNetworkSucceeded = true;
+              return isLoadedInEngine;
+            }
+          } catch {
+            // Fall back to CacheStorage check when offline or timed out.
+          }
+        }
+        if (isLoadedInEngine) {
           return true;
         }
-      } catch {
-        // Fall back to CacheStorage check when offline.
-      }
-      if (cache !== null) {
-        try {
-          const cached = await cache.match(url);
-          if (cached) {
-            return true;
+        if (cache !== null) {
+          try {
+            const cached = await cache.match(url);
+            if (cached) {
+              return true;
+            }
+          } catch {
+            // Ignore CacheStorage lookup errors.
           }
-        } catch {
-          // Ignore CacheStorage lookup errors.
         }
-      }
-      return false;
+        return false;
+      };
+      const [hasMecari, hasWs] = await Promise.all([
+        checkAsset(
+          MECARI_TENJI_FILENAME,
+          Boolean(engine && engine.hasMecariModel()),
+        ),
+        checkAsset(
+          WHITESPACE_MODEL_FILENAME,
+          Boolean(engine && engine.hasWhitespaceModel()),
+        ),
+      ]);
+      return {
+        available: hasMecari && hasWs,
+        allNetworkFailed: !anyNetworkSucceeded,
+      };
     };
-    const [hasMecari, hasWs] = await Promise.all([
-      checkAsset(MECARI_TENJI_FILENAME),
-      checkAsset(WHITESPACE_MODEL_FILENAME),
-    ]);
-    return hasMecari && hasWs;
-  };
 
-  const applyJapaneseModeAvailability = (jaModelsAvailable: boolean): void => {
+  const applyJapaneseModeAvailability = (
+    probeResult: JapaneseModelProbeResult,
+  ): void => {
     const jaRadio = form.querySelector<HTMLInputElement>(
       'input[type="radio"][name="mode"][value="ja_to_tenji"]',
     );
     if (!jaRadio) {
       return;
     }
+    const offlineMode =
+      isOfflineForUrl(resolveModelAssetUrl(MECARI_TENJI_FILENAME)) ||
+      probeResult.allNetworkFailed;
     const isLoadedOrAvailable =
-      jaModelsAvailable ||
+      probeResult.available ||
       Boolean(engine && engine.isJapaneseToTenjiReady()) ||
       activeMode === 'ja_to_tenji';
     jaRadio.disabled = !isLoadedOrAvailable;
@@ -1332,7 +1622,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (pillLabel) {
       pillLabel.title = isLoadedOrAvailable
         ? ''
-        : navigator.onLine === false
+        : offlineMode
           ? 'Models not cached for offline use'
           : 'Unavailable in local ./models/ directory';
     }
@@ -1359,7 +1649,11 @@ window.addEventListener('DOMContentLoaded', async () => {
     );
 
     if (rawInput.length === 0) {
-      if (activeMode !== 'ja_to_tenji' || engine.isJapaneseToTenjiReady()) {
+      if (
+        activeMode !== 'ja_to_tenji' ||
+        engine.isJapaneseToTenjiReady() ||
+        !hasInFlightModelLoad()
+      ) {
         progress.setReady(modeSpec);
       }
       clearOutputs();
@@ -1439,8 +1733,14 @@ window.addEventListener('DOMContentLoaded', async () => {
     try {
       if (fineAlignCheckbox.checked) {
         await ensurePronAlignerLoaded(wasmModule, engine);
+        if (seq !== requestSequence) {
+          return;
+        }
       }
       await ensureWhitespaceModelLoaded(wasmModule, engine);
+      if (seq !== requestSequence) {
+        return;
+      }
       await ensureMecariModelLoaded(wasmModule, engine);
       if (seq !== requestSequence) {
         return;
@@ -1553,6 +1853,15 @@ window.addEventListener('DOMContentLoaded', async () => {
         progress.setReady(modeSpec);
         showError(err instanceof Error ? err.message : String(err));
       }
+    } finally {
+      if (
+        seq !== requestSequence &&
+        !hasInFlightModelLoad() &&
+        (inputTextArea.value.length === 0 ||
+          getSelectedMode(form) !== 'ja_to_tenji')
+      ) {
+        progress.setReady(getModeSpec(getSelectedMode(form)));
+      }
     }
   };
 
@@ -1560,7 +1869,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   try {
     progress.show('Loading Tenji WebAssembly runtime…', null);
-    const [loadedWasm, jaModelsAvailable] = await Promise.all([
+    const [loadedWasm, jaProbeResult] = await Promise.all([
       loadTenjiWasm(),
       probeJapaneseModelsAvailable(),
     ]);
@@ -1568,7 +1877,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     engine = new wasmModule.TenjiWebDemoEngine();
 
     if (
-      !jaModelsAvailable &&
+      !jaProbeResult.available &&
       !initialUrlState.hasExplicitModeParam &&
       activeMode === 'ja_to_tenji'
     ) {
@@ -1578,19 +1887,51 @@ window.addEventListener('DOMContentLoaded', async () => {
         inputTextArea.value = getModeSpec(activeMode).defaultSample;
       }
     }
-    applyJapaneseModeAvailability(jaModelsAvailable);
+    applyJapaneseModeAvailability(jaProbeResult);
 
-    const refreshModelAvailability = (): void => {
-      void probeJapaneseModelsAvailable().then((available) => {
-        applyJapaneseModeAvailability(available);
+    let probeSequence = 0;
+    const refreshModelAvailability = (retryIfUnloaded: boolean): void => {
+      const probeSeq = ++probeSequence;
+      recentHeadResponses.clear();
+      modelNetworkFallbackUntilMs = 0;
+      void probeJapaneseModelsAvailable().then((result) => {
+        if (probeSeq !== probeSequence) {
+          return;
+        }
+        applyJapaneseModeAvailability(result);
+        if (
+          retryIfUnloaded &&
+          result.available &&
+          activeMode === 'ja_to_tenji' &&
+          engine !== null &&
+          !engine.isJapaneseToTenjiReady() &&
+          inputTextArea.value.length > 0
+        ) {
+          void runConversion();
+        }
       });
     };
-    window.addEventListener('online', refreshModelAvailability);
-    window.addEventListener('offline', refreshModelAvailability);
+    window.addEventListener('online', () => {
+      pronAlignerEpoch++;
+      pronAlignerRetryAfterMs = 0;
+      refreshModelAvailability(true);
+    });
+    window.addEventListener('offline', () => {
+      refreshModelAvailability(false);
+    });
 
     clearInputBtn.addEventListener('click', () => {
       userEditedInput = true;
       inputTextArea.value = '';
+      ++requestSequence;
+      clearError();
+      if (
+        activeMode !== 'ja_to_tenji' ||
+        (engine !== null && engine.isJapaneseToTenjiReady()) ||
+        !hasInFlightModelLoad()
+      ) {
+        progress.setReady(getModeSpec(activeMode));
+      }
       syncUrlFromState(
         activeMode,
         '',

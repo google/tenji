@@ -65,12 +65,27 @@ main() {
 
   local server_args=("-m" "http.server" "${port}" "-d" "${out_dir}")
   if [[ -n "${host}" ]]; then
-    server_args+=("--bind" "${host}")
-    echo "Serving Tenji WebAssembly demo at http://${host}:${port}/"
+    local bind_host="${host#[}"
+    bind_host="${bind_host%]}"
+    local display_host="${bind_host}"
+    if [[ "${bind_host}" == *:* ]]; then
+      display_host="[${bind_host}]"
+    fi
+    server_args+=("--bind" "${bind_host}")
+    echo "Serving Tenji WebAssembly demo at http://${display_host}:${port}/"
+    if [[ "${bind_host}" == "0.0.0.0" || "${bind_host}" == "::" ]]; then
+      echo "  (For PWA Service Worker and CacheStorage, open http://localhost:${port}/)"
+    elif [[ "${bind_host}" != "localhost" && "${bind_host}" != "127.0.0.1" && "${bind_host}" != "::1" ]]; then
+      echo "  (For PWA Service Worker and CacheStorage, use --host localhost or forward port ${port} to localhost)"
+    fi
   else
     local fqdn
-    fqdn="$(hostname -f 2>/dev/null || echo localhost)"
+    fqdn="$(hostname -f 2>/dev/null || true)"
+    fqdn="${fqdn:-localhost}"
     echo "Serving Tenji WebAssembly demo at http://${fqdn}:${port}/"
+    if [[ "${fqdn}" != "localhost" ]]; then
+      echo "  (For PWA Service Worker and CacheStorage, open http://localhost:${port}/)"
+    fi
   fi
   exec python3 "${server_args[@]}"
 }

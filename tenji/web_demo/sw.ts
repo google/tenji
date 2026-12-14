@@ -51,18 +51,27 @@ declare interface SwGlobalScope {
 }
 
 const SHELL_CACHE_NAME = 'tenji-shell-v1';
-const SHELL_FILE_NAMES: readonly string[] = [
+const NETWORK_TIMEOUT_MS = 3000;
+const NETWORK_BACKOFF_MS = 10_000;
+let networkFallbackUntilMs = 0;
+const REQUIRED_SHELL_FILE_NAMES: readonly string[] = [
   'index.html',
   'index.css',
   'index_js.js',
   'tenji_wasm_wrapper.js',
   'tenji_wasm_wrapper.wasm',
   'manifest.webmanifest',
+];
+const OPTIONAL_SHELL_FILE_NAMES: readonly string[] = [
   'icon.svg',
   'icon-192.png',
   'icon-512.png',
   'icon-maskable-512.png',
   'apple-touch-icon.png',
+];
+const SHELL_FILE_NAMES: readonly string[] = [
+  ...REQUIRED_SHELL_FILE_NAMES,
+  ...OPTIONAL_SHELL_FILE_NAMES,
 ];
 const SHELL_REL_PATHS = new Set<string>(['', ...SHELL_FILE_NAMES]);
 
@@ -95,23 +104,77 @@ function canonicalizeShellCacheKey(rawUrl: string): string | null {
   return new URL(canonicalName, scopeBase).href;
 }
 
+interface PrecachedEntry {
+  readonly url: string;
+  readonly response: Response;
+}
+
+function isCacheableShellResponse(resp: Response): boolean {
+  return resp.status === 200 && !resp.redirected;
+}
+
+async function fetchPrecacheEntry(
+  assetUrl: string,
+  required: boolean,
+): Promise<PrecachedEntry | null> {
+  try {
+    const resp = await fetch(assetUrl, {cache: 'no-cache'});
+    if (resp.status !== 200) {
+      await resp.body?.cancel().catch(() => {});
+      throw new Error(`HTTP ${resp.status} precaching ${assetUrl}`);
+    }
+    if (resp.redirected && canonicalizeShellCacheKey(resp.url) !== assetUrl) {
+      await resp.body?.cancel().catch(() => {});
+      throw new Error(
+        `Unexpected redirect precaching ${assetUrl} -> ${resp.url}`,
+      );
+    }
+    const body = await resp.blob();
+    // `resp.blob()` yields the decompressed payload, so strip transfer
+    // encoding/length headers before storing the synthetic Response.
+    const headers = new Headers(resp.headers);
+    headers.delete('content-encoding');
+    headers.delete('content-length');
+    return {
+      url: assetUrl,
+      response: new Response(body, {
+        status: resp.status,
+        statusText: resp.statusText,
+        headers,
+      }),
+    };
+  } catch (err: unknown) {
+    if (required) {
+      throw err;
+    }
+    return null;
+  }
+}
+
 sw.addEventListener('install', (event: SwExtendableEvent) => {
   event.waitUntil(
     (async () => {
-      const cache = await sw.caches.open(SHELL_CACHE_NAME);
       const scopeBase = getScopeBaseUrl();
+      // Buffer all required shell assets before updating CacheStorage so failed
+      // fetches do not overwrite active shell files with mixed versions.
+      const [requiredEntries, optionalEntries] = await Promise.all([
+        Promise.all(
+          REQUIRED_SHELL_FILE_NAMES.map((name) =>
+            fetchPrecacheEntry(new URL(name, scopeBase).href, true),
+          ),
+        ),
+        Promise.all(
+          OPTIONAL_SHELL_FILE_NAMES.map((name) =>
+            fetchPrecacheEntry(new URL(name, scopeBase).href, false),
+          ),
+        ),
+      ]);
+      const cache = await sw.caches.open(SHELL_CACHE_NAME);
+      const entries = [...requiredEntries, ...optionalEntries].filter(
+        (entry): entry is PrecachedEntry => entry !== null,
+      );
       await Promise.all(
-        SHELL_FILE_NAMES.map(async (name) => {
-          const assetUrl = new URL(name, scopeBase).href;
-          try {
-            const resp = await fetch(assetUrl, {cache: 'no-cache'});
-            if (resp.ok) {
-              await cache.put(assetUrl, resp);
-            }
-          } catch {
-            // Best-effort install precaching; runtime fetch updates the cache.
-          }
-        }),
+        entries.map((entry) => cache.put(entry.url, entry.response)),
       );
       await sw.skipWaiting();
     })(),
@@ -143,23 +206,105 @@ sw.addEventListener('fetch', (event: SwFetchEvent) => {
   if (cacheKey === null) {
     return;
   }
-  event.respondWith(
-    (async () => {
-      const cache = await sw.caches.open(SHELL_CACHE_NAME);
-      try {
-        const networkResp = await fetch(req);
-        if (networkResp.ok) {
-          await cache.put(cacheKey, networkResp.clone()).catch(() => {});
+  const bgTasks: Array<Promise<unknown>> = [];
+  const responsePromise = (async (): Promise<Response> => {
+    let cache: Cache | null = null;
+    let cachedResp: Response | undefined;
+    try {
+      cache = await sw.caches.open(SHELL_CACHE_NAME);
+      cachedResp = await cache.match(cacheKey);
+    } catch {
+      cache = null;
+      cachedResp = undefined;
+    }
+    if (cachedResp && Date.now() < networkFallbackUntilMs) {
+      return cachedResp;
+    }
+
+    if (!cachedResp) {
+      const networkResp = await fetch(req);
+      if (networkResp.status === 200) {
+        networkFallbackUntilMs = 0;
+        if (cache !== null && isCacheableShellResponse(networkResp)) {
+          bgTasks.push(
+            cache.put(cacheKey, networkResp.clone()).catch(() => {}),
+          );
         }
-        return networkResp;
-      } catch (err: unknown) {
-        const cachedResp = await cache.match(cacheKey);
-        if (cachedResp) {
-          return cachedResp;
-        }
-        throw err;
       }
-    })(),
+      return networkResp;
+    }
+
+    // Fetch by URL string with an AbortController so timed-out requests release
+    // HTTP/1.1 sockets immediately (`fetch(navigateReq, {signal})` throws in
+    // Chrome).
+    const controller =
+      typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const networkPromise =
+      controller !== null
+        ? fetch(req.url, {
+            cache: req.cache === 'reload' ? 'reload' : 'default',
+            credentials: 'same-origin',
+            redirect: 'manual',
+            signal: controller.signal,
+          })
+        : fetch(req);
+
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller?.abort();
+        resolve(null);
+      }, NETWORK_TIMEOUT_MS);
+    });
+
+    const networkResp = await Promise.race([
+      networkPromise.catch(() => null),
+      timeoutPromise,
+    ]);
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+
+    const isAcceptableNetworkResp =
+      networkResp !== null &&
+      networkResp.status === 200 &&
+      (!networkResp.redirected ||
+        canonicalizeShellCacheKey(networkResp.url) === cacheKey);
+    if (isAcceptableNetworkResp) {
+      networkFallbackUntilMs = 0;
+      if (cache !== null && isCacheableShellResponse(networkResp)) {
+        bgTasks.push(cache.put(cacheKey, networkResp.clone()).catch(() => {}));
+      }
+      return networkResp;
+    }
+
+    if (
+      timedOut ||
+      networkResp === null ||
+      networkResp.status >= 500 ||
+      networkResp.status === 429
+    ) {
+      networkFallbackUntilMs = Date.now() + NETWORK_BACKOFF_MS;
+    }
+    // Fall back to the cached shell on timeout, network failure, non-200 status,
+    // or redirects/opaqueredirect (such as captive portals on public Pages).
+    if (timedOut) {
+      bgTasks.push(
+        networkPromise
+          .then((lateResp) => lateResp.body?.cancel().catch(() => {}))
+          .catch(() => {}),
+      );
+    } else if (networkResp !== null) {
+      await networkResp.body?.cancel().catch(() => {});
+    }
+    return cachedResp;
+  })();
+
+  event.respondWith(responsePromise);
+  event.waitUntil(
+    responsePromise.then(() => Promise.all(bgTasks)).catch(() => {}),
   );
 });
 
