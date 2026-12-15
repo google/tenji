@@ -42,18 +42,20 @@
         <div class="tenji-composer__toolbar">
           <fieldset class="tenji-mode-switcher">
             <legend class="tenji-visually-hidden">Conversion mode</legend>
-            <label class="tenji-mode-pill">
-              <input type="radio" name="mode" value="ja_to_tenji" checked>
-              <span data-text="Japanese → Tenji">Japanese → Tenji</span>
-            </label>
-            <label class="tenji-mode-pill">
-              <input type="radio" name="mode" value="kana_to_tenji">
-              <span data-text="Kana → Tenji">Kana → Tenji</span>
-            </label>
-            <label class="tenji-mode-pill">
-              <input type="radio" name="mode" value="tenji_to_kana">
-              <span data-text="Tenji → Hiragana">Tenji → Hiragana</span>
-            </label>
+            <div class="tenji-mode-switcher__track">
+              <label class="tenji-mode-pill">
+                <input type="radio" name="mode" value="ja_to_tenji" checked>
+                <span data-text="Japanese → Tenji">Japanese → Tenji</span>
+              </label>
+              <label class="tenji-mode-pill">
+                <input type="radio" name="mode" value="kana_to_tenji">
+                <span data-text="Kana → Tenji">Kana → Tenji</span>
+              </label>
+              <label class="tenji-mode-pill">
+                <input type="radio" name="mode" value="tenji_to_kana">
+                <span data-text="Tenji → Hiragana">Tenji → Hiragana</span>
+              </label>
+            </div>
           </fieldset>
           <button type="button" id="mode-help-btn" class="tenji-help-btn"
                   aria-label="About conversion modes" aria-haspopup="dialog"

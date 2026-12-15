@@ -255,6 +255,7 @@ interface OpenedAssetResponse {
 
 interface OpenAssetOptions {
   readonly optional?: boolean;
+  readonly signal?: AbortSignal;
 }
 
 function isLoopbackUrl(url: string): boolean {
@@ -275,22 +276,63 @@ function isOfflineForUrl(url: string): boolean {
   return navigator.onLine === false && !isLoopbackUrl(url);
 }
 
+function createAbortError(): Error {
+  const err = new Error('Request aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<Response> {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
   if (typeof AbortController === 'undefined') {
     return fetch(url, init);
   }
-  const controller = new AbortController();
+  const timeoutController = new AbortController();
+  const hasAbortSignalAny =
+    typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function';
+  let onExternalAbort: (() => void) | null = null;
+  let fetchSignal: AbortSignal;
+  if (signal !== undefined && hasAbortSignalAny) {
+    fetchSignal = AbortSignal.any([timeoutController.signal, signal]);
+  } else {
+    if (signal !== undefined) {
+      onExternalAbort = (): void => {
+        timeoutController.abort();
+      };
+      signal.addEventListener('abort', onExternalAbort, {once: true});
+    }
+    fetchSignal = timeoutController.signal;
+  }
   const timer = window.setTimeout(() => {
-    controller.abort();
+    timeoutController.abort();
   }, timeoutMs);
+  const isHeadRequest = (init.method ?? 'GET').toUpperCase() === 'HEAD';
+  let succeeded = false;
   try {
-    return await fetch(url, {...init, signal: controller.signal});
+    const resp = await fetch(url, {...init, signal: fetchSignal});
+    succeeded = true;
+    return resp;
+  } catch (err: unknown) {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+    throw err;
   } finally {
     window.clearTimeout(timer);
+    if ((!succeeded || isHeadRequest) && onExternalAbort !== null) {
+      signal?.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -309,15 +351,23 @@ function consumeRecentHeadResponse(url: string): Response | null {
 async function probeHeadResponse(
   url: string,
   cacheForReuse: boolean,
+  signal?: AbortSignal,
 ): Promise<Response> {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
   let resp: Response;
   try {
     resp = await fetchWithTimeout(
       url,
       {method: 'HEAD', cache: 'no-store'},
       HEAD_TIMEOUT_MS,
+      signal,
     );
   } catch (err: unknown) {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     modelNetworkFallbackUntilMs = Date.now() + NETWORK_BACKOFF_MS;
     recentHeadResponses.delete(url);
     throw err;
@@ -340,8 +390,15 @@ async function openAssetResponse(
   filename: string,
   options: OpenAssetOptions = {},
 ): Promise<OpenedAssetResponse> {
+  const signal = options.signal;
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
   const url = resolveModelAssetUrl(filename);
   const cache = await openModelCache();
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
   let cached: Response | null = null;
   if (cache !== null) {
     try {
@@ -349,6 +406,9 @@ async function openAssetResponse(
     } catch {
       cached = null;
     }
+  }
+  if (signal?.aborted) {
+    throw createAbortError();
   }
 
   if (cached !== null) {
@@ -376,7 +436,7 @@ async function openAssetResponse(
       };
     } else {
       try {
-        const headResp = await probeHeadResponse(url, false);
+        const headResp = await probeHeadResponse(url, false, signal);
         if (headResp.ok) {
           if (isCachedResponseFresh(cached, headResp)) {
             return {
@@ -393,6 +453,9 @@ async function openAssetResponse(
           };
         }
       } catch {
+        if (signal?.aborted) {
+          throw createAbortError();
+        }
         // Offline or timed out: serve the previously cached model response.
         return {
           response: cached,
@@ -410,6 +473,9 @@ async function openAssetResponse(
     );
   }
 
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
   recentHeadResponses.delete(url);
   let response: Response;
   try {
@@ -419,9 +485,13 @@ async function openAssetResponse(
             url,
             {cache: 'no-store'},
             CACHED_GET_TIMEOUT_MS,
+            signal,
           )
-        : await fetch(url, {cache: 'no-store'});
+        : await fetch(url, {cache: 'no-store', signal});
   } catch (err: unknown) {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     modelNetworkFallbackUntilMs = Date.now() + NETWORK_BACKOFF_MS;
     if (cached !== null) {
       return {
@@ -431,6 +501,10 @@ async function openAssetResponse(
       };
     }
     throw err;
+  }
+  if (signal?.aborted) {
+    await response.body?.cancel().catch(() => {});
+    throw createAbortError();
   }
   if (response.status !== 200) {
     if (response.status >= 500 || response.status === 429) {
@@ -457,7 +531,9 @@ async function openAssetResponse(
   const cacheDone =
     cache !== null
       ? cache.put(url, response.clone()).catch((err: unknown) => {
-          console.warn(`Failed to cache model asset "${filename}":`, err);
+          if (!signal?.aborted && !isAbortError(err)) {
+            console.warn(`Failed to cache model asset "${filename}":`, err);
+          }
         })
       : Promise.resolve();
   return {response, fromCache: false, cacheDone};
@@ -547,7 +623,12 @@ async function readResponseWithProgress(
   progress: ProgressPresenter,
   onChunk: (chunk: Uint8Array) => void,
   fromCache = false,
+  signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) {
+    await response.body?.cancel().catch(() => {});
+    throw createAbortError();
+  }
   const contentEncoding = (response.headers.get('Content-Encoding') ?? '')
     .trim()
     .toLowerCase();
@@ -566,11 +647,18 @@ async function readResponseWithProgress(
   if (!response.body) {
     progress.show(`${verb} ${label}…`, null);
     const buf = new Uint8Array(await response.arrayBuffer());
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     onChunk(buf);
     return;
   }
 
   const reader = response.body.getReader();
+  const onAbort = (): void => {
+    void reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener('abort', onAbort, {once: true});
   let receivedBytes = 0;
   progress.show(
     hasValidTotal
@@ -583,7 +671,13 @@ async function readResponseWithProgress(
 
   try {
     while (true) {
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       const {done, value} = await reader.read();
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       if (done) {
         break;
       }
@@ -609,7 +703,12 @@ async function readResponseWithProgress(
     }
   } catch (err: unknown) {
     await reader.cancel().catch(() => {});
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     throw err;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -618,6 +717,7 @@ async function readResponseBytesWithProgress(
   label: string,
   progress: ProgressPresenter,
   fromCache = false,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let totalLen = 0;
@@ -630,6 +730,7 @@ async function readResponseBytesWithProgress(
       totalLen += chunk.byteLength;
     },
     fromCache,
+    signal,
   );
   const merged = new Uint8Array(totalLen);
   let offset = 0;
@@ -1107,9 +1208,31 @@ window.addEventListener('DOMContentLoaded', async () => {
   let mecariModelPromise: Promise<void> | null = null;
   let whitespaceModelPromise: Promise<void> | null = null;
   let pronAlignerPromise: Promise<void> | null = null;
+  let japaneseModelLoadController: AbortController | null = null;
   let pronAlignerRetryAfterMs = 0;
   let pronAlignerEpoch = 0;
   let requestSequence = 0;
+
+  const abortJapaneseModelLoads = (): void => {
+    if (japaneseModelLoadController !== null) {
+      const controller = japaneseModelLoadController;
+      japaneseModelLoadController = null;
+      controller.abort();
+    }
+    mecariModelPromise = null;
+    whitespaceModelPromise = null;
+    pronAlignerPromise = null;
+  };
+
+  const getOrCreateJapaneseModelLoadSignal = (): AbortSignal => {
+    if (
+      japaneseModelLoadController === null ||
+      japaneseModelLoadController.signal.aborted
+    ) {
+      japaneseModelLoadController = new AbortController();
+    }
+    return japaneseModelLoadController.signal;
+  };
 
   let latestPrimaryText = '';
   let latestSpacedKanaText = '';
@@ -1376,22 +1499,25 @@ window.addEventListener('DOMContentLoaded', async () => {
     whitespaceModelPromise !== null ||
     pronAlignerPromise !== null;
 
-  const japaneseModelProgress: ProgressPresenter = {
+  const createJapaneseModelProgress = (
+    signal: AbortSignal,
+  ): ProgressPresenter => ({
     show(message: string, fraction: number | null): void {
-      if (getSelectedMode(form) === 'ja_to_tenji') {
+      if (!signal.aborted && getSelectedMode(form) === 'ja_to_tenji') {
         progress.show(message, fraction);
       }
     },
     setReady(modeSpec: ModeSpec): void {
-      if (getSelectedMode(form) === 'ja_to_tenji') {
+      if (!signal.aborted && getSelectedMode(form) === 'ja_to_tenji') {
         progress.setReady(modeSpec);
       }
     },
-  };
+  });
 
   const ensurePronAlignerLoaded = (
     mod: TenjiWasmModule,
     eng: WasmTenjiEngine,
+    signal: AbortSignal,
   ): Promise<void> => {
     if (eng.hasPronAligner() || Date.now() < pronAlignerRetryAfterMs) {
       return Promise.resolve();
@@ -1400,19 +1526,28 @@ window.addEventListener('DOMContentLoaded', async () => {
       return pronAlignerPromise;
     }
     const attemptEpoch = pronAlignerEpoch;
-    pronAlignerPromise = (async () => {
+    const scopedProgress = createJapaneseModelProgress(signal);
+    let loadPromise: Promise<void> | null = null;
+    loadPromise = (async () => {
       try {
         const {response, fromCache, cacheDone} = await openAssetResponse(
           PRON_ALIGNER_FILENAME,
-          {optional: true},
+          {optional: true, signal},
         );
         const bytes = await readResponseBytesWithProgress(
           response,
           PRON_ALIGNER_FILENAME,
-          japaneseModelProgress,
+          scopedProgress,
           fromCache,
+          signal,
         );
+        if (signal.aborted) {
+          return;
+        }
         await cacheDone;
+        if (signal.aborted) {
+          return;
+        }
         withWasmBytes(mod, bytes, (ptr, len) => {
           checkWasmStatus(
             eng.loadPronAlignerBytesPtr(ptr, len),
@@ -1420,6 +1555,9 @@ window.addEventListener('DOMContentLoaded', async () => {
           );
         });
       } catch (err: unknown) {
+        if (signal.aborted || isAbortError(err)) {
+          return;
+        }
         // PronAligner is optional (`JapaneseToTenjiConverter` falls back to
         // subnode alignment when unavailable). Suppress per-keystroke retries:
         // latch until `online` on permanent 4xx, or back off on transient errors.
@@ -1434,15 +1572,19 @@ window.addEventListener('DOMContentLoaded', async () => {
             : Date.now() + NETWORK_BACKOFF_MS;
         }
       } finally {
-        pronAlignerPromise = null;
+        if (pronAlignerPromise === loadPromise) {
+          pronAlignerPromise = null;
+        }
       }
     })();
-    return pronAlignerPromise;
+    pronAlignerPromise = loadPromise;
+    return loadPromise;
   };
 
   const ensureWhitespaceModelLoaded = (
     mod: TenjiWasmModule,
     eng: WasmTenjiEngine,
+    signal: AbortSignal,
   ): Promise<void> => {
     if (eng.hasWhitespaceModel()) {
       return Promise.resolve();
@@ -1450,18 +1592,29 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (whitespaceModelPromise !== null) {
       return whitespaceModelPromise;
     }
-    whitespaceModelPromise = (async () => {
+    const scopedProgress = createJapaneseModelProgress(signal);
+    scopedProgress.show(`Loading ${WHITESPACE_MODEL_FILENAME}…`, null);
+    let loadPromise: Promise<void> | null = null;
+    loadPromise = (async () => {
       try {
         const {response, fromCache, cacheDone} = await openAssetResponse(
           WHITESPACE_MODEL_FILENAME,
+          {signal},
         );
         const bytes = await readResponseBytesWithProgress(
           response,
           WHITESPACE_MODEL_FILENAME,
-          japaneseModelProgress,
+          scopedProgress,
           fromCache,
+          signal,
         );
+        if (signal.aborted) {
+          throw createAbortError();
+        }
         await cacheDone;
+        if (signal.aborted) {
+          throw createAbortError();
+        }
         withWasmBytes(mod, bytes, (ptr, len) => {
           checkWasmStatus(
             eng.loadWhitespaceModelBytesPtr(ptr, len),
@@ -1469,15 +1622,19 @@ window.addEventListener('DOMContentLoaded', async () => {
           );
         });
       } finally {
-        whitespaceModelPromise = null;
+        if (whitespaceModelPromise === loadPromise) {
+          whitespaceModelPromise = null;
+        }
       }
     })();
-    return whitespaceModelPromise;
+    whitespaceModelPromise = loadPromise;
+    return loadPromise;
   };
 
   const ensureMecariModelLoaded = (
     mod: TenjiWasmModule,
     eng: WasmTenjiEngine,
+    signal: AbortSignal,
   ): Promise<void> => {
     if (eng.hasMecariModel()) {
       return Promise.resolve();
@@ -1485,18 +1642,26 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (mecariModelPromise !== null) {
       return mecariModelPromise;
     }
-    mecariModelPromise = (async () => {
+    const scopedProgress = createJapaneseModelProgress(signal);
+    scopedProgress.show(`Loading ${MECARI_TENJI_FILENAME}…`, null);
+    let loadPromise: Promise<void> | null = null;
+    loadPromise = (async () => {
       let decompressor: WasmStreamingXzDecompressor | null = null;
       try {
         const {response, fromCache, cacheDone} = await openAssetResponse(
           MECARI_TENJI_FILENAME,
+          {signal},
         );
+        if (signal.aborted) {
+          await response.body?.cancel().catch(() => {});
+          throw createAbortError();
+        }
         decompressor = new mod.StreamingXzDecompressor();
         const activeDec = decompressor;
         await readResponseWithProgress(
           response,
           MECARI_TENJI_FILENAME,
-          japaneseModelProgress,
+          scopedProgress,
           (chunk) => {
             withWasmBytes(mod, chunk, (ptr, len) => {
               checkWasmStatus(
@@ -1506,9 +1671,16 @@ window.addEventListener('DOMContentLoaded', async () => {
             });
           },
           fromCache,
+          signal,
         );
+        if (signal.aborted) {
+          throw createAbortError();
+        }
         await cacheDone;
-        japaneseModelProgress.show(`Initializing ${MECARI_TENJI_FILENAME}…`, 1);
+        if (signal.aborted) {
+          throw createAbortError();
+        }
+        scopedProgress.show(`Initializing ${MECARI_TENJI_FILENAME}…`, 1);
         await new Promise<void>((resolve) => {
           let settled = false;
           let rafId = 0;
@@ -1527,18 +1699,24 @@ window.addEventListener('DOMContentLoaded', async () => {
             finish();
           });
         });
+        if (signal.aborted) {
+          throw createAbortError();
+        }
         checkWasmStatus(
           eng.loadMecariModelFromDecompressor(activeDec),
           `Initializing ${MECARI_TENJI_FILENAME}`,
         );
       } finally {
-        mecariModelPromise = null;
+        if (mecariModelPromise === loadPromise) {
+          mecariModelPromise = null;
+        }
         if (decompressor !== null) {
           decompressor.delete();
         }
       }
     })();
-    return mecariModelPromise;
+    mecariModelPromise = loadPromise;
+    return loadPromise;
   };
 
   interface JapaneseModelProbeResult {
@@ -1649,6 +1827,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     );
 
     if (rawInput.length === 0) {
+      if (activeMode !== 'ja_to_tenji') {
+        abortJapaneseModelLoads();
+      }
       if (
         activeMode !== 'ja_to_tenji' ||
         engine.isJapaneseToTenjiReady() ||
@@ -1663,6 +1844,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     // Rule-based modes (`Kana -> Tenji` and `Tenji -> Hiragana`) execute
     // immediately without waiting for or downloading any external model files!
     if (activeMode === 'kana_to_tenji' || activeMode === 'tenji_to_kana') {
+      abortJapaneseModelLoads();
       progress.setReady(modeSpec);
       const statusOrRes =
         activeMode === 'kana_to_tenji'
@@ -1730,20 +1912,38 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
 
     // `Japanese -> Tenji` mode: stream & cache required models on demand.
+    const needsPronAligner =
+      fineAlignCheckbox.checked &&
+      !engine.hasPronAligner() &&
+      Date.now() >= pronAlignerRetryAfterMs;
+    const needsModels =
+      needsPronAligner ||
+      !engine.hasWhitespaceModel() ||
+      !engine.hasMecariModel();
+    if (needsModels && !hasInFlightModelLoad()) {
+      progress.show(`Loading ${modeSpec.label} models…`, null);
+    }
+    const loadSignal = getOrCreateJapaneseModelLoadSignal();
     try {
       if (fineAlignCheckbox.checked) {
-        await ensurePronAlignerLoaded(wasmModule, engine);
-        if (seq !== requestSequence) {
+        await ensurePronAlignerLoaded(wasmModule, engine, loadSignal);
+        if (seq !== requestSequence || loadSignal.aborted) {
           return;
         }
       }
-      await ensureWhitespaceModelLoaded(wasmModule, engine);
-      if (seq !== requestSequence) {
+      await ensureWhitespaceModelLoaded(wasmModule, engine, loadSignal);
+      if (seq !== requestSequence || loadSignal.aborted) {
         return;
       }
-      await ensureMecariModelLoaded(wasmModule, engine);
-      if (seq !== requestSequence) {
+      await ensureMecariModelLoaded(wasmModule, engine, loadSignal);
+      if (seq !== requestSequence || loadSignal.aborted) {
         return;
+      }
+      if (
+        japaneseModelLoadController?.signal === loadSignal &&
+        !hasInFlightModelLoad()
+      ) {
+        japaneseModelLoadController = null;
       }
       progress.setReady(modeSpec);
 
@@ -1849,7 +2049,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         statusOrRes.delete();
       }
     } catch (err: unknown) {
-      if (seq === requestSequence) {
+      if (seq === requestSequence && !isAbortError(err)) {
         progress.setReady(modeSpec);
         showError(err instanceof Error ? err.message : String(err));
       }
