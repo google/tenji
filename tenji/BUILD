@@ -69,6 +69,7 @@ cc_library(
     hdrs = ["japanese_to_tenji.h"],
     deps = [
         ":kana_to_tenji",
+        ":kanji_numerals",
         ":special_case_replacements",
         ":util",
         "//tenji/whitespace:candidates",
@@ -282,6 +283,32 @@ cc_library(
         "@icu//icu4c/source/common:platform",
         "@mecari//mecari/pron_converter:pron_aligner_data",
         "@mecari//mecari/pron_converter:pron_aligner_data_cc_fbs",
+    ],
+)
+
+cc_library(
+    name = "kanji_numerals",
+    srcs = ["kanji_numerals.cc"],
+    hdrs = ["kanji_numerals.h"],
+    deps = [
+        "@abseil-cpp//absl/container:inlined_vector",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
+        "@subako_nlp//subako_nlp/unicode:unicode_string",
+        "@subako_nlp//subako_nlp/unicode:utf8_decode",
+    ],
+)
+
+cc_test(
+    name = "kanji_numerals_test",
+    srcs = ["kanji_numerals_test.cc"],
+    deps = [
+        ":kanji_numerals",
+        ":tenji_mecari_lattice",
+        "//tenji/testing:tenji_test_main",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/strings:string_view",
     ],
 )
 

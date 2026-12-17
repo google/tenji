@@ -54,6 +54,7 @@
 #include "subako_nlp/unicode/icu_edits.h"
 #include "subako_nlp/unicode/utf8_decode.h"
 #include "tenji/japanese_to_tenji.h"
+#include "tenji/kanji_numerals.h"
 #include "tenji/tenji_mecari_analyzer.h"
 #include "tenji/tenji_mecari_lattice.h"
 #include "tenji/whitespace/candidates.h"
@@ -136,7 +137,8 @@ absl::StatusOr<subako_nlp::MaxEntExample> NodeToMaxEntExample(
     size_t subnode_index, size_t subnode_begin,
     const TenjiWhitespaceFeatureExtractor<MecariNode>& feature_extractor,
     const absl::flat_hash_set<uint32_t>& original_insertion_points,
-    const icu::Edits& edits) {
+    const icu::Edits& edits,
+    absl::Span<const KanjiNumeralSpan> kanji_numeral_spans) {
   const int normalized_pos =
       lattice.text().code_point_to_utf8_index(subnode_begin);
   int original_pos = normalized_pos;
@@ -153,7 +155,7 @@ absl::StatusOr<subako_nlp::MaxEntExample> NodeToMaxEntExample(
   std::vector<MaxEntFeature> features;
   ABSL_RETURN_IF_ERROR(feature_extractor.ExtractFeatures(
       lattice.text(), mecari_path, node_index, subnode_index, subnode_begin,
-      features));
+      features, kanji_numeral_spans));
   example.features = subako_nlp::ToOwnedMaxEntFeatures(features);
   return example;
 }
@@ -217,6 +219,8 @@ absl::Status SentenceToMaxEntExamples(
       mecari_analyzer.Analyze(normalized_text, &mecari_lattice,
                               /*diagnostics=*/nullptr));
   const absl::Span<const MecariNode* const> mecari_path(mecari_path_vec);
+  const std::vector<KanjiNumeralSpan> kanji_numeral_spans =
+      FindKanjiNumeralSpans<MecariNode>(lattice.text(), mecari_path);
 
   std::vector<MaxEntFeature> features;
   for (size_t node_index = 0; node_index < mecari_path.size(); ++node_index) {
@@ -228,7 +232,8 @@ absl::Status SentenceToMaxEntExamples(
           IsWhitespaceInsertionCandidate(
               lattice.text(), mecari_path, node_index,
               /*subnode_index=*/0,
-              /*subnode_begin=*/node.surface_begin(lattice.text())));
+              /*subnode_begin=*/node.surface_begin(lattice.text()),
+              kanji_numeral_spans));
       if (!is_candidate) continue;
     }
 
@@ -238,17 +243,19 @@ absl::Status SentenceToMaxEntExamples(
             lattice, mecari_path, node_index,
             /*subnode_index=*/0,
             /*subnode_begin=*/node.surface_begin(lattice.text()),
-            feature_extractor, original_insertion_points, edits));
+            feature_extractor, original_insertion_points, edits,
+            kanji_numeral_spans));
     ABSL_ASSIGN_OR_RETURN(
         (const absl::InlinedVector<uint32_t, 8> subnode_begins),
         whitespace_internal::GetSubnodeTextOffsets(lattice.text(), node));
     if (!subnode_begins.empty()) {
       for (size_t i = 1; i < node.subnodes.size(); ++i) {
-        ABSL_ASSIGN_OR_RETURN(const bool is_candidate,
-                              IsWhitespaceInsertionCandidate(
-                                  lattice.text(), mecari_path, node_index,
-                                  /*subnode_index=*/i,
-                                  /*subnode_begin=*/subnode_begins[i]));
+        ABSL_ASSIGN_OR_RETURN(
+            const bool is_candidate,
+            IsWhitespaceInsertionCandidate(
+                lattice.text(), mecari_path, node_index,
+                /*subnode_index=*/i,
+                /*subnode_begin=*/subnode_begins[i], kanji_numeral_spans));
         if (!is_candidate) continue;
         ABSL_ASSIGN_OR_RETURN(
             examples.emplace_back(),
@@ -256,7 +263,7 @@ absl::Status SentenceToMaxEntExamples(
                                 /*subnode_index=*/i,
                                 /*subnode_begin=*/subnode_begins[i],
                                 feature_extractor, original_insertion_points,
-                                edits));
+                                edits, kanji_numeral_spans));
       }
     }
   }

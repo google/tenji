@@ -18,6 +18,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -26,6 +27,7 @@
 #include "absl/types/span.h"
 #include "subako_nlp/maxent/maxent_feature.h"
 #include "subako_nlp/unicode/unicode_string.h"
+#include "tenji/kanji_numerals.h"
 #include "tenji/whitespace/code_point_features.h"
 #include "tenji/whitespace/node_features.h"
 
@@ -52,11 +54,13 @@ class TenjiWhitespaceFeatureExtractor {
   //
   // `subnode_begin` is the begin code point index of the subnode surface in
   // `text`.
-  absl::Status ExtractFeatures(
-      const subako_nlp::UnicodeString& text,
-      absl::Span<const MecariNodeT* const> nodes, size_t node_index,
-      size_t subnode_index, size_t subnode_begin,
-      std::vector<subako_nlp::MaxEntFeature>& out) const;
+  absl::Status ExtractFeatures(const subako_nlp::UnicodeString& text,
+                               absl::Span<const MecariNodeT* const> nodes,
+                               size_t node_index, size_t subnode_index,
+                               size_t subnode_begin,
+                               std::vector<subako_nlp::MaxEntFeature>& out,
+                               std::optional<absl::Span<const KanjiNumeralSpan>>
+                                   kanji_numeral_spans = std::nullopt) const;
 
  private:
   const uint32_t version_;
@@ -67,7 +71,9 @@ absl::Status TenjiWhitespaceFeatureExtractor<MecariNodeT>::ExtractFeatures(
     const subako_nlp::UnicodeString& text,
     absl::Span<const MecariNodeT* const> nodes, size_t node_index,
     size_t subnode_index, size_t subnode_begin,
-    std::vector<subako_nlp::MaxEntFeature>& out) const {
+    std::vector<subako_nlp::MaxEntFeature>& out,
+    std::optional<absl::Span<const KanjiNumeralSpan>> kanji_numeral_spans)
+    const {
   using ::subako_nlp::MakeMaxEntFeature;
   using ::subako_nlp::MaxEntFeature;
   using ::tenji::whitespace_internal::IsEmptyFeature;
@@ -77,6 +83,15 @@ absl::Status TenjiWhitespaceFeatureExtractor<MecariNodeT>::ExtractFeatures(
         "Node index is out of range of the nodes span.");
   }
   out.clear();
+
+  std::vector<KanjiNumeralSpan> owned_kanji_spans;
+  absl::Span<const KanjiNumeralSpan> effective_kanji_spans;
+  if (kanji_numeral_spans.has_value()) {
+    effective_kanji_spans = *kanji_numeral_spans;
+  } else {
+    owned_kanji_spans = FindKanjiNumeralSpans<MecariNodeT>(text, nodes);
+    effective_kanji_spans = owned_kanji_spans;
+  }
 
   // The maximum number of features that can be extracted.
   // Calculated empirically based on the test fixtures.
@@ -115,8 +130,8 @@ absl::Status TenjiWhitespaceFeatureExtractor<MecariNodeT>::ExtractFeatures(
     constexpr std::array<absl::string_view, kNumLeftSubnodes> kFeatureNames = {
         "PL1", "PL2", "PL3"};
     const std::array<absl::string_view, kNumLeftSubnodes> left_prons =
-        whitespace_internal::GetLeftProns<kNumLeftSubnodes>(nodes, node_index,
-                                                            subnode_index);
+        whitespace_internal::GetLeftProns<kNumLeftSubnodes>(
+            nodes, node_index, subnode_index, effective_kanji_spans);
     for (std::size_t i = 0; i < kNumLeftSubnodes; ++i) {
       left_pron_features[i] =
           MaxEntFeature{{{kFeatureNames[i], left_prons[i]}}};
@@ -127,7 +142,7 @@ absl::Status TenjiWhitespaceFeatureExtractor<MecariNodeT>::ExtractFeatures(
         "SL1", "SL2", "SL3"};
     const std::array<absl::string_view, kNumLeftSubnodes> left_spellings =
         whitespace_internal::GetLeftSubnodeSpellings<kNumLeftSubnodes>(
-            nodes, node_index, subnode_index);
+            nodes, node_index, subnode_index, effective_kanji_spans);
     for (std::size_t i = 0; i < kNumLeftSubnodes; ++i) {
       left_spelling_features[i] =
           MaxEntFeature{{{kFeatureNames[i], left_spellings[i]}}};
@@ -143,8 +158,8 @@ absl::Status TenjiWhitespaceFeatureExtractor<MecariNodeT>::ExtractFeatures(
     constexpr std::array<absl::string_view, kNumRightSubnodes> kFeatureNames = {
         "PR1", "PR2", "PR3"};
     const std::array<absl::string_view, kNumRightSubnodes> right_prons =
-        whitespace_internal::GetRightProns<kNumRightSubnodes>(nodes, node_index,
-                                                              subnode_index);
+        whitespace_internal::GetRightProns<kNumRightSubnodes>(
+            nodes, node_index, subnode_index, effective_kanji_spans);
     for (std::size_t i = 0; i < kNumRightSubnodes; ++i) {
       right_pron_features[i] =
           MaxEntFeature{{{kFeatureNames[i], right_prons[i]}}};
@@ -155,7 +170,7 @@ absl::Status TenjiWhitespaceFeatureExtractor<MecariNodeT>::ExtractFeatures(
         "SR1", "SR2", "SR3"};
     const std::array<absl::string_view, kNumRightSubnodes> right_spellings =
         whitespace_internal::GetRightSubnodeSpellings<kNumRightSubnodes>(
-            nodes, node_index, subnode_index);
+            nodes, node_index, subnode_index, effective_kanji_spans);
     for (std::size_t i = 0; i < kNumRightSubnodes; ++i) {
       right_spelling_features[i] =
           MaxEntFeature{{{kFeatureNames[i], right_spellings[i]}}};

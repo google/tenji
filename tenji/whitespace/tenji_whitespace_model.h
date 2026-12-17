@@ -16,6 +16,7 @@
 #define TENJI_WHITESPACE_TENJI_WHITESPACE_MODEL_H_
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,6 +30,7 @@
 #include "subako_nlp/maxent/maxent_classifier.h"
 #include "subako_nlp/maxent/maxent_feature.h"
 #include "subako_nlp/unicode/unicode_string.h"
+#include "tenji/kanji_numerals.h"
 #include "tenji/special_case_replacements.h"
 #include "tenji/whitespace/tenji_whitespace_feature_extractor.h"
 #include "tenji/whitespace/tenji_whitespace_model_data.lite.fbs.h"
@@ -66,7 +68,9 @@ class TenjiWhitespaceModel {
       absl::Span<const MecariNodeT* const> nodes, size_t node_index,
       size_t subnode_index, size_t subnode_begin,
       std::vector<subako_nlp::MaxEntFeature>* features_buf = nullptr,
-      std::string* diagnostics = nullptr) const {
+      std::string* diagnostics = nullptr,
+      std::optional<absl::Span<const KanjiNumeralSpan>> kanji_numeral_spans =
+          std::nullopt) const {
     if (node_index > 0 && subnode_index == 0 &&
         internal::SpecialCaseReplacementRequiresSpaceAfter(
             nodes[node_index - 1]->surface())) {
@@ -83,7 +87,8 @@ class TenjiWhitespaceModel {
       features_buf->clear();
     }
     ABSL_RETURN_IF_ERROR(feature_extractor_.ExtractFeatures(
-        text, nodes, node_index, subnode_index, subnode_begin, *features_buf));
+        text, nodes, node_index, subnode_index, subnode_begin, *features_buf,
+        kanji_numeral_spans));
     if (diagnostics != nullptr) {
       *diagnostics = classifier_.GetDiagnostics(
           whitespace_internal::kWhitespaceModelKey, *features_buf);

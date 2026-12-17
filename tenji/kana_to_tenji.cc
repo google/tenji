@@ -183,14 +183,24 @@ size_t GetLatinSpanLen(const TenjiData& tenji_data, absl::string_view str) {
   return has_latin && punct_count > 0 ? span.size() : 0;
 }
 
-bool StartsWithVowelOrR(absl::string_view str) {
-  if (str.empty()) return false;
-  const char32_t cp = subako_nlp::UnsafeConsumeFirstUtf8CodePoint(&str);
-  return cp == U'あ' || cp == U'い' || cp == U'う' || cp == U'え' ||
-         cp == U'お' || cp == U'ら' || cp == U'り' || cp == U'る' ||
-         cp == U'れ' || cp == U'ろ' || cp == U'ア' || cp == U'イ' ||
-         cp == U'ウ' || cp == U'エ' || cp == U'オ' || cp == U'ラ' ||
-         cp == U'リ' || cp == U'ル' || cp == U'レ' || cp == U'ロ';
+// Returns true if `braille_index` is one of the 10 digit Braille cells
+// (`⠁` through `⠚`), which share dot patterns with あ行 and ら行 kana.
+constexpr bool IsDigitBrailleSymbol(uint8_t braille_index) {
+  switch (braille_index) {
+    case BrailleSymbolToIndex(U'⠁'):
+    case BrailleSymbolToIndex(U'⠃'):
+    case BrailleSymbolToIndex(U'⠉'):
+    case BrailleSymbolToIndex(U'⠙'):
+    case BrailleSymbolToIndex(U'⠑'):
+    case BrailleSymbolToIndex(U'⠋'):
+    case BrailleSymbolToIndex(U'⠛'):
+    case BrailleSymbolToIndex(U'⠓'):
+    case BrailleSymbolToIndex(U'⠊'):
+    case BrailleSymbolToIndex(U'⠚'):
+      return true;
+    default:
+      return false;
+  }
 }
 
 }  // namespace
@@ -327,7 +337,8 @@ absl::StatusOr<std::string> KanaToTenji(absl::string_view text,
       absl::StrAppend(&result, kLatinWordStart);
       tenji_edits.addReplace(0, kLatinWordStart.size());
     } else if (prev_match_type == MatchType::kNumber &&
-               StartsWithVowelOrR(key)) {
+               match_type == MatchType::kNone && !value.symbols.empty() &&
+               IsDigitBrailleSymbol(value.symbols[0])) {
       absl::StrAppend(&result, kHyphen);
       tenji_edits.addReplace(0, kHyphen.size());
     } else if (prev_match_type == MatchType::kLatin &&

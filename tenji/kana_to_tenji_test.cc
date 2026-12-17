@@ -75,6 +75,12 @@ TEST(KanaToTenjiTest, Numbers) {
   EXPECT_THAT(KanaToTenji("123"), IsOkAndHolds("⠼⠁⠃⠉"));
   EXPECT_THAT(KanaToTenji("6にん"), IsOkAndHolds("⠼⠋⠇⠴"));
   EXPECT_THAT(KanaToTenji("6えん"), IsOkAndHolds("⠼⠋⠤⠋⠴"));
+  EXPECT_THAT(KanaToTenji("5ら"), IsOkAndHolds("⠼⠑⠤⠑"));
+  EXPECT_THAT(KanaToTenji("3りゃく"), IsOkAndHolds("⠼⠉⠈⠑⠩"));
+  EXPECT_THAT(KanaToTenji("3リャク"), IsOkAndHolds("⠼⠉⠈⠑⠩"));
+  EXPECT_THAT(KanaToTenji("2ウィーク"), IsOkAndHolds("⠼⠃⠢⠃⠒⠩"));
+  EXPECT_THAT(KanaToTenji("1うぉ"), IsOkAndHolds("⠼⠁⠢⠊"));
+  EXPECT_THAT(KanaToTenji("1いぇ"), IsOkAndHolds("⠼⠁⠈⠋"));
   EXPECT_THAT(KanaToTenji("2.5"), IsOkAndHolds("⠼⠃⠂⠑"));
   EXPECT_THAT(KanaToTenji("1,234"), IsOkAndHolds("⠼⠁⠄⠃⠉⠙"));
 }

@@ -91,13 +91,13 @@ git_override(
 
 git_override(
     module_name = "subako_nlp",
-    commit = "28bdd875011570306442d9a08feae1bf45266dcf",
+    commit = "c02a6f39035a1172ad12bc27c2e1301d6f01fe2b",
     remote = "https://github.com/google/subako-nlp.git",
 )
 
 git_override(
     module_name = "mecari",
-    commit = "b4318e17e7324275c690480b051b66405d36da92",
+    commit = "00416d6d72baf77b68d848cb88bb68dd93cab6fe",
     remote = "https://github.com/google/mecari.git",
 )
 

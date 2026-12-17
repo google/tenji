@@ -15,6 +15,7 @@
 #include "tenji/whitespace/tenji_whitespace_feature_extractor.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/container/inlined_vector.h"
@@ -211,6 +212,56 @@ TEST(TenjiWhitespaceFeatureExtractorTest, Subnodes) {
             "SR1:吟雲_PR1:ぎんう",
         }));
   }
+}
+
+TEST(TenjiWhitespaceFeatureExtractorTest, KanjiNumeralEmitsNumFeature) {
+  MecariLattice lattice;
+  ABSL_ASSERT_OK(lattice.SetText("五分"));
+  MecariNode* node0 = lattice.Insert(0, 1);
+  node0->set_pron("ご");
+  MecariNode* node1 = lattice.Insert(1, 2);
+  node1->set_pron("ふん");
+  const std::vector<const MecariNode*> nodes = {node0, node1};
+
+  TenjiWhitespaceFeatureExtractor<MecariNode> extractor(/*version=*/0);
+  std::vector<MaxEntFeature> features;
+  ABSL_ASSERT_OK(extractor.ExtractFeatures(
+      lattice.text(), nodes, /*node_index=*/1, /*subnode_index=*/0,
+      /*subnode_begin=*/1, features));
+  std::vector<std::string> feature_strings(features.begin(), features.end());
+  EXPECT_THAT(feature_strings,
+              ::testing::Contains("SL1:<NUM>_PL1:<NUM>_SR1:分_PR1:ふん"));
+  EXPECT_THAT(feature_strings, ::testing::Contains("PL1:<NUM>_PR1:ふん"));
+}
+
+TEST(TenjiWhitespaceFeatureExtractorTest, KanjiNumeralRightContextEmitsNum) {
+  MecariLattice lattice;
+  ABSL_ASSERT_OK(lattice.SetText("四月二十七日"));
+  MecariNode* node0 = lattice.Insert(0, 1);  // 四
+  node0->set_pron("し");
+  MecariNode* node1 = lattice.Insert(1, 2);  // 月
+  node1->set_pron("がつ");
+  MecariNode* node2 = lattice.Insert(2, 5);  // 二十七
+  for (const auto& [sp, pr] :
+       std::vector<std::pair<absl::string_view, absl::string_view>>{
+           {"二", "に"}, {"十", "じゅー"}, {"七", "しち"}}) {
+    auto& sub = node2->subnodes.emplace_back();
+    sub.set_spelling(sp);
+    sub.set_pron(pr);
+  }
+  MecariNode* node3 = lattice.Insert(5, 6);  // 日
+  node3->set_pron("にち");
+  const std::vector<const MecariNode*> nodes = {node0, node1, node2, node3};
+
+  TenjiWhitespaceFeatureExtractor<MecariNode> extractor(/*version=*/0);
+  std::vector<MaxEntFeature> features;
+  ABSL_ASSERT_OK(extractor.ExtractFeatures(
+      lattice.text(), nodes, /*node_index=*/2, /*subnode_index=*/0,
+      /*subnode_begin=*/2, features));
+  std::vector<std::string> feature_strings(features.begin(), features.end());
+  EXPECT_THAT(feature_strings,
+              ::testing::Contains("SL1:月_PL1:がつ_SR1:<NUM>_PR1:<NUM>"));
+  EXPECT_THAT(feature_strings, ::testing::Contains("PL1:がつ_PR1:<NUM>"));
 }
 
 }  // namespace

@@ -23,6 +23,7 @@
 #include "absl/log/check.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "tenji/kanji_numerals.h"
 
 namespace tenji::whitespace_internal {
 
@@ -40,9 +41,16 @@ struct NodeAndSubNode {
     return node == other.node && subnode == other.subnode;
   }
 };
+
+// Sentinel representing a converted pure kanji numeral span (which may span
+// multiple Mecari nodes) so whitespace features emit `<NUM>` for it.
+struct KanjiNumeralNode {
+  bool operator==(const KanjiNumeralNode& other) const = default;
+};
+
 template <typename MecariNodeT>
-using NodeOrSubNode =
-    std::variant<NodeAndSubNode<MecariNodeT>, const MecariNodeT*>;
+using NodeOrSubNode = std::variant<NodeAndSubNode<MecariNodeT>,
+                                   const MecariNodeT*, KanjiNumeralNode>;
 
 bool IsNumericNodeSurface(absl::string_view str);
 
@@ -79,9 +87,14 @@ class TenjiNodeOrSubNodeIterator {
 
   TenjiNodeOrSubNodeIterator() = default;
 
-  TenjiNodeOrSubNodeIterator(absl::Span<const MecariNodeT* const> nodes,
-                             size_t node_index, size_t subnode_index)
-      : nodes_(nodes), node_index_(node_index), subnode_index_(subnode_index) {
+  TenjiNodeOrSubNodeIterator(
+      absl::Span<const MecariNodeT* const> nodes, size_t node_index,
+      size_t subnode_index,
+      absl::Span<const KanjiNumeralSpan> kanji_numeral_spans = {})
+      : nodes_(nodes),
+        kanji_numeral_spans_(kanji_numeral_spans),
+        node_index_(node_index),
+        subnode_index_(subnode_index) {
 #ifndef NDEBUG
     if (nodes.empty()) {
       DCHECK_EQ(node_index, 0);
@@ -100,13 +113,15 @@ class TenjiNodeOrSubNodeIterator {
 #endif
     if (at_end()) {
       is_whole_node_ = true;
+      current_kanji_span_ = nullptr;
     } else {
       UpdateIsWholeNode();
     }
   }
 
   static TenjiNodeOrSubNodeIterator<MecariNodeT> end(
-      absl::Span<const MecariNodeT* const> nodes) {
+      absl::Span<const MecariNodeT* const> nodes,
+      absl::Span<const KanjiNumeralSpan> kanji_numeral_spans = {}) {
     size_t node_index, subnode_index;
     if (nodes.empty()) {
       node_index = 0;
@@ -115,8 +130,8 @@ class TenjiNodeOrSubNodeIterator {
       node_index = nodes.size() - 1;
       subnode_index = kEndSubnodeIndex;
     }
-    return TenjiNodeOrSubNodeIterator<MecariNodeT>(nodes, node_index,
-                                                   subnode_index);
+    return TenjiNodeOrSubNodeIterator<MecariNodeT>(
+        nodes, node_index, subnode_index, kanji_numeral_spans);
   }
 
   TenjiNodeOrSubNodeIterator(
@@ -124,6 +139,7 @@ class TenjiNodeOrSubNodeIterator {
 
   value_type operator*() const {
     DCHECK(!at_end());
+    if (current_kanji_span_ != nullptr) return KanjiNumeralNode{};
     if (is_whole_node_) return nodes_[node_index_];
     return NodeAndSubNode<MecariNodeT>{
         nodes_[node_index_], &nodes_[node_index_]->subnodes[subnode_index_]};
@@ -132,7 +148,19 @@ class TenjiNodeOrSubNodeIterator {
   TenjiNodeOrSubNodeIterator<MecariNodeT>& operator++() {
     DCHECK(!at_end());
     DCHECK_LT(node_index_, nodes_.size());
-    if (is_whole_node_) {
+    if (current_kanji_span_ != nullptr) {
+      DCHECK_LE(current_kanji_span_->end_node, nodes_.size());
+      if (current_kanji_span_->end_node >= nodes_.size()) {
+        node_index_ = nodes_.size() - 1;
+        subnode_index_ = kEndSubnodeIndex;
+        is_whole_node_ = true;
+        current_kanji_span_ = nullptr;
+      } else {
+        node_index_ = current_kanji_span_->end_node;
+        subnode_index_ = 0;
+        UpdateIsWholeNode();
+      }
+    } else if (is_whole_node_) {
       if (node_index_ + 1 == nodes_.size()) {
         subnode_index_ = kEndSubnodeIndex;
         is_whole_node_ = true;
@@ -213,11 +241,20 @@ class TenjiNodeOrSubNodeIterator {
   }
 
   void UpdateIsWholeNode() {
+    current_kanji_span_ =
+        FindPureKanjiNumeralSpanContaining(kanji_numeral_spans_, node_index_);
+    if (current_kanji_span_ != nullptr) {
+      node_index_ = current_kanji_span_->begin_node;
+      subnode_index_ = 0;
+      is_whole_node_ = true;
+      return;
+    }
     is_whole_node_ = ShouldTreatAsSingleNodeWhitespaceInsertionCandidate(
         *nodes_[node_index_]);
   }
 
   absl::Span<const MecariNodeT* const> nodes_;
+  absl::Span<const KanjiNumeralSpan> kanji_numeral_spans_;
 
   // The index of the node within `nodes_`.
   size_t node_index_ = 0;
@@ -229,6 +266,9 @@ class TenjiNodeOrSubNodeIterator {
   // If true, the current element is a whole node. Otherwise, it is a subnode.
   // `end` iterators have this set to `true`.
   bool is_whole_node_ = true;
+
+  // Non-null when currently positioned on a pure kanji numeral span.
+  const KanjiNumeralSpan* current_kanji_span_ = nullptr;
 };
 
 template <typename MecariNodeT>

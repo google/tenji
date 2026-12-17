@@ -51,6 +51,7 @@ cc_library(
     hdrs = ["node_features.h"],
     deps = [
         ":tenji_node_or_subnode_iterators",
+        "//tenji:kanji_numerals",
         "@abseil-cpp//absl/strings:string_view",
         "@abseil-cpp//absl/types:span",
         "@gloop//gloop/util/gtl:iterator_range",
@@ -64,6 +65,7 @@ cc_test(
     srcs = ["node_features_test.cc"],
     deps = [
         ":node_features",
+        "//tenji:kanji_numerals",
         "//tenji:tenji_mecari_lattice",
         "//tenji/testing:tenji_test_main",
         "@abseil-cpp//absl/status:status_matchers",
@@ -97,6 +99,7 @@ cc_library(
     hdrs = ["tenji_node_or_subnode_iterators.h"],
     deps = [
         "//tenji:embedded_tenji_data",
+        "//tenji:kanji_numerals",
         "//tenji:tenji_data",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/strings:string_view",
@@ -109,10 +112,12 @@ cc_test(
     srcs = ["tenji_node_or_subnode_iterators_test.cc"],
     deps = [
         ":tenji_node_or_subnode_iterators",
+        "//tenji:kanji_numerals",
         "//tenji:tenji_mecari_lattice",
         "//tenji/testing:tenji_test_main",
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings:string_view",
         "@gloop//gloop/util/gtl:iterator_range",
     ],
 )
@@ -124,6 +129,7 @@ cc_library(
     deps = [
         ":code_point_features",
         ":node_features",
+        "//tenji:kanji_numerals",
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings:string_view",
@@ -154,6 +160,7 @@ cc_library(
     hdrs = ["candidates.h"],
     deps = [
         "//tenji:kana_to_tenji",
+        "//tenji:kanji_numerals",
         "//tenji:util",
         "@abseil-cpp//absl/container:inlined_vector",
         "@abseil-cpp//absl/status:status_macros",
@@ -172,6 +179,7 @@ cc_test(
     srcs = ["candidates_test.cc"],
     deps = [
         ":candidates",
+        "//tenji:kanji_numerals",
         "//tenji:tenji_mecari_lattice",
         "//tenji/testing:tenji_test_main",
         "@abseil-cpp//absl/status:status_matchers",
@@ -207,6 +215,7 @@ cc_library(
         ":tenji_whitespace_feature_extractor",
         ":tenji_whitespace_model_data_cc_fbs",
         ":tenji_whitespace_model_data_cc_fbs_transitive_deps",
+        "//tenji:kanji_numerals",
         "//tenji:special_case_replacements",
         "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/status:status_macros",
@@ -232,6 +241,7 @@ cc_binary(
         ":tenji_whitespace_model_data_cc_fbs",
         ":tenji_whitespace_model_data_cc_fbs_transitive_deps",
         "//tenji:japanese_to_tenji",
+        "//tenji:kanji_numerals",
         "//tenji:tenji_mecari_analyzer",
         "//tenji:tenji_mecari_lattice",
         "@abseil-cpp//absl/algorithm:container",

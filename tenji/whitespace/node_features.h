@@ -25,6 +25,7 @@
 #include "gloop/util/gtl/iterator_range.h"
 #include "mecari/base_japanese_node.h"
 #include "mecari/special_prons.h"
+#include "tenji/kanji_numerals.h"
 #include "tenji/whitespace/tenji_node_or_subnode_iterators.h"
 
 namespace tenji::whitespace_internal {
@@ -41,6 +42,8 @@ template <typename MecariNodeT>
 absl::string_view PronValue(const MecariNodeT* node) {
   return IsNumericNodeSurface(node->surface()) ? "<NUM>" : "";
 }
+
+inline absl::string_view PronValue(KanjiNumeralNode) { return "<NUM>"; }
 
 template <typename MecariNodeT>
 absl::string_view PronValue(const NodeOrSubNode<MecariNodeT>& node_or_subnode) {
@@ -59,6 +62,8 @@ template <typename MecariNodeT>
 absl::string_view SpellingValue(const MecariNodeT* node) {
   return IsNumericNodeSurface(node->surface()) ? "<NUM>" : node->surface();
 }
+
+inline absl::string_view SpellingValue(KanjiNumeralNode) { return "<NUM>"; }
 
 template <typename MecariNodeT>
 absl::string_view SpellingValue(
@@ -99,10 +104,12 @@ std::array<absl::string_view, N> GetSubNodesRangeSpellingValues(
 template <size_t N, typename MecariNodeT>
 std::array<absl::string_view, N> GetLeftProns(
     absl::Span<const MecariNodeT* const> nodes, size_t node_index,
-    size_t subnode_index) {
-  auto begin = TenjiNodeOrSubNodeIterator<MecariNodeT>(nodes, 0, 0);
-  auto end =
-      TenjiNodeOrSubNodeIterator<MecariNodeT>(nodes, node_index, subnode_index);
+    size_t subnode_index,
+    absl::Span<const KanjiNumeralSpan> kanji_numeral_spans = {}) {
+  auto begin =
+      TenjiNodeOrSubNodeIterator<MecariNodeT>(nodes, 0, 0, kanji_numeral_spans);
+  auto end = TenjiNodeOrSubNodeIterator<MecariNodeT>(
+      nodes, node_index, subnode_index, kanji_numeral_spans);
   auto range = gtl::make_range(
       ReverseTenjiNodeOrSubNodeIterator<MecariNodeT>(std::move(end)),
       ReverseTenjiNodeOrSubNodeIterator<MecariNodeT>(std::move(begin)));
@@ -112,10 +119,12 @@ std::array<absl::string_view, N> GetLeftProns(
 template <size_t N, typename MecariNodeT>
 std::array<absl::string_view, N> GetRightProns(
     absl::Span<const MecariNodeT* const> nodes, size_t node_index,
-    size_t subnode_index) {
-  auto begin =
-      TenjiNodeOrSubNodeIterator<MecariNodeT>(nodes, node_index, subnode_index);
-  auto end = TenjiNodeOrSubNodeIterator<MecariNodeT>::end(nodes);
+    size_t subnode_index,
+    absl::Span<const KanjiNumeralSpan> kanji_numeral_spans = {}) {
+  auto begin = TenjiNodeOrSubNodeIterator<MecariNodeT>(
+      nodes, node_index, subnode_index, kanji_numeral_spans);
+  auto end =
+      TenjiNodeOrSubNodeIterator<MecariNodeT>::end(nodes, kanji_numeral_spans);
   return GetSubNodesRangePronValues<N>(
       gtl::make_range(std::move(begin), std::move(end)));
 }
@@ -123,10 +132,12 @@ std::array<absl::string_view, N> GetRightProns(
 template <size_t N, typename MecariNodeT>
 std::array<absl::string_view, N> GetLeftSubnodeSpellings(
     absl::Span<const MecariNodeT* const> nodes, size_t node_index,
-    size_t subnode_index) {
-  auto begin = TenjiNodeOrSubNodeIterator<MecariNodeT>(nodes, 0, 0);
-  auto end =
-      TenjiNodeOrSubNodeIterator<MecariNodeT>(nodes, node_index, subnode_index);
+    size_t subnode_index,
+    absl::Span<const KanjiNumeralSpan> kanji_numeral_spans = {}) {
+  auto begin =
+      TenjiNodeOrSubNodeIterator<MecariNodeT>(nodes, 0, 0, kanji_numeral_spans);
+  auto end = TenjiNodeOrSubNodeIterator<MecariNodeT>(
+      nodes, node_index, subnode_index, kanji_numeral_spans);
   auto range = gtl::make_range(
       ReverseTenjiNodeOrSubNodeIterator<MecariNodeT>(std::move(end)),
       ReverseTenjiNodeOrSubNodeIterator<MecariNodeT>(std::move(begin)));
@@ -136,10 +147,12 @@ std::array<absl::string_view, N> GetLeftSubnodeSpellings(
 template <size_t N, typename MecariNodeT>
 std::array<absl::string_view, N> GetRightSubnodeSpellings(
     absl::Span<const MecariNodeT* const> nodes, size_t node_index,
-    size_t subnode_index) {
-  auto begin =
-      TenjiNodeOrSubNodeIterator<MecariNodeT>(nodes, node_index, subnode_index);
-  auto end = TenjiNodeOrSubNodeIterator<MecariNodeT>::end(nodes);
+    size_t subnode_index,
+    absl::Span<const KanjiNumeralSpan> kanji_numeral_spans = {}) {
+  auto begin = TenjiNodeOrSubNodeIterator<MecariNodeT>(
+      nodes, node_index, subnode_index, kanji_numeral_spans);
+  auto end =
+      TenjiNodeOrSubNodeIterator<MecariNodeT>::end(nodes, kanji_numeral_spans);
   return GetSubNodesRangeSpellingValues<N>(
       gtl::make_range(std::move(begin), std::move(end)));
 }

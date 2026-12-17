@@ -20,6 +20,7 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "protobuf-matchers/protocol-buffer-matchers.h"
+#include "tenji/kanji_numerals.h"
 #include "tenji/tenji_mecari_lattice.h"
 
 namespace tenji {
@@ -89,6 +90,86 @@ TEST(IsWhitespaceInsertionCandidateTest, Subscript) {
   EXPECT_THAT(IsWhitespaceInsertionCandidate(
                   lattice.text(), absl::Span<const MecariNode* const>(nodes),
                   /*node_index=*/1, /*subnode_index=*/0, /*subnode_begin=*/1),
+              IsOkAndHolds(false));
+}
+
+TEST(IsWhitespaceInsertionCandidateTest, InsideKanjiNumeralSpan) {
+  MecariLattice lattice;
+  ABSL_ASSERT_OK(lattice.SetText("十九世紀"));
+  MecariNode& node0 = *lattice.Insert(0, 1);
+  node0.set_pron("じゅー");
+  MecariNode& node1 = *lattice.Insert(1, 2);
+  node1.set_pron("きゅー");
+  MecariNode& node2 = *lattice.Insert(2, 4);
+  node2.set_pron("せいき");
+  const MecariNode* const nodes[]{&node0, &node1, &node2};
+  const KanjiNumeralSpan spans[]{{0, 2, "19", false}};
+  // Boundary inside `十九` is not a candidate (both with explicit spans and
+  // when computing spans on demand).
+  EXPECT_THAT(
+      IsWhitespaceInsertionCandidate(
+          lattice.text(), absl::Span<const MecariNode* const>(nodes),
+          /*node_index=*/1, /*subnode_index=*/0, /*subnode_begin=*/1, spans),
+      IsOkAndHolds(false));
+  EXPECT_THAT(IsWhitespaceInsertionCandidate(
+                  lattice.text(), absl::Span<const MecariNode* const>(nodes),
+                  /*node_index=*/1, /*subnode_index=*/0, /*subnode_begin=*/1),
+              IsOkAndHolds(false));
+  // Boundary after `十九` before `世紀` is still a candidate.
+  EXPECT_THAT(
+      IsWhitespaceInsertionCandidate(
+          lattice.text(), absl::Span<const MecariNode* const>(nodes),
+          /*node_index=*/2, /*subnode_index=*/0, /*subnode_begin=*/2, spans),
+      IsOkAndHolds(true));
+  EXPECT_THAT(IsWhitespaceInsertionCandidate(
+                  lattice.text(), absl::Span<const MecariNode* const>(nodes),
+                  /*node_index=*/2, /*subnode_index=*/0, /*subnode_begin=*/2),
+              IsOkAndHolds(true));
+}
+
+TEST(IsWhitespaceInsertionCandidateTest, InsideMultiSubnodeKanjiNumeral) {
+  MecariLattice lattice;
+  ABSL_ASSERT_OK(lattice.SetText("四月二十七日"));
+  MecariNode& node0 = *lattice.Insert(0, 1);  // 四
+  node0.set_pron("し");
+  MecariNode& node1 = *lattice.Insert(1, 2);  // 月
+  node1.set_pron("がつ");
+  MecariNode& node2 = *lattice.Insert(2, 5);  // 二十七
+  {
+    auto& sub = node2.subnodes.emplace_back();
+    sub.set_spelling("二");
+    sub.set_pron("に");
+  }
+  {
+    auto& sub = node2.subnodes.emplace_back();
+    sub.set_spelling("十");
+    sub.set_pron("じゅー");
+  }
+  {
+    auto& sub = node2.subnodes.emplace_back();
+    sub.set_spelling("七");
+    sub.set_pron("しち");
+  }
+  MecariNode& node3 = *lattice.Insert(5, 6);  // 日
+  node3.set_pron("にち");
+  const MecariNode* const nodes[]{&node0, &node1, &node2, &node3};
+  const KanjiNumeralSpan spans[]{{0, 1, "4", false, true},
+                                 {2, 3, "27", false, false}};
+  // Boundary before `二十七` is a candidate, but subnode boundaries inside
+  // `二十七` are not candidates.
+  EXPECT_THAT(
+      IsWhitespaceInsertionCandidate(
+          lattice.text(), absl::Span<const MecariNode* const>(nodes),
+          /*node_index=*/2, /*subnode_index=*/0, /*subnode_begin=*/2, spans),
+      IsOkAndHolds(true));
+  EXPECT_THAT(
+      IsWhitespaceInsertionCandidate(
+          lattice.text(), absl::Span<const MecariNode* const>(nodes),
+          /*node_index=*/2, /*subnode_index=*/1, /*subnode_begin=*/3, spans),
+      IsOkAndHolds(false));
+  EXPECT_THAT(IsWhitespaceInsertionCandidate(
+                  lattice.text(), absl::Span<const MecariNode* const>(nodes),
+                  /*node_index=*/2, /*subnode_index=*/2, /*subnode_begin=*/4),
               IsOkAndHolds(false));
 }
 

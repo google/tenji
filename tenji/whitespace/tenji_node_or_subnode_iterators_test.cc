@@ -15,15 +15,18 @@
 #include "tenji/whitespace/tenji_node_or_subnode_iterators.h"
 
 #include <iterator>
+#include <utility>
 #include <vector>
 
 #include "absl/algorithm/container.h"
 #include "absl/status/status_matchers.h"
+#include "absl/strings/string_view.h"
 #include "gloop/util/gtl/iterator_range.h"
 #include "gloop/util/task/status_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "protobuf-matchers/protocol-buffer-matchers.h"
+#include "tenji/kanji_numerals.h"
 #include "tenji/tenji_mecari_lattice.h"
 
 namespace tenji::whitespace_internal {
@@ -96,6 +99,140 @@ TEST(TenjiNodeOrSubNodeIteratorTest, EmptyTest) {
 TEST(TenjiNodeOrSubNodeIteratorTest, DefaultConstructorTest) {
   EXPECT_EQ(TenjiNodeOrSubNodeIterator<MecariNode>(),
             TenjiNodeOrSubNodeIterator<MecariNode>());
+}
+
+TEST(TenjiNodeOrSubNodeIteratorTest, KanjiNumeralSpan) {
+  MecariLattice lattice;
+  ABSL_ASSERT_OK(lattice.SetText("十九世紀"));
+  MecariNode& node0 = *lattice.Insert(0, 1);  // 十
+  node0.set_pron("じゅー");
+  MecariNode& node1 = *lattice.Insert(1, 2);  // 九
+  node1.set_pron("きゅー");
+  MecariNode& node2 = *lattice.Insert(2, 4);  // 世紀
+  node2.set_pron("せいき");
+  const std::vector<const MecariNode*> nodes = {&node0, &node1, &node2};
+  const std::vector<KanjiNumeralSpan> spans = {{0, 2, "19", false}};
+
+  const std::vector<NodeOrSubNode<MecariNode>> expected{
+      KanjiNumeralNode{},
+      NodeAndSubNode<MecariNode>{&node2, &node2.subnodes[0]},
+  };
+  auto range = gtl::make_range(
+      TenjiNodeOrSubNodeIterator<MecariNode>(nodes, 0, 0, spans),
+      TenjiNodeOrSubNodeIterator<MecariNode>::end(nodes, spans));
+  EXPECT_THAT(range, ElementsAreArray(expected));
+
+  std::vector<NodeOrSubNode<MecariNode>> expected_reversed;
+  absl::c_reverse_copy(expected, std::back_inserter(expected_reversed));
+  EXPECT_THAT(gtl::make_range(
+                  ReverseTenjiNodeOrSubNodeIterator<MecariNode>(range.end()),
+                  ReverseTenjiNodeOrSubNodeIterator<MecariNode>(range.begin())),
+              ElementsAreArray(expected_reversed));
+}
+
+TEST(TenjiNodeOrSubNodeIteratorTest, KanjiNumeralSpanAtEnd) {
+  MecariLattice lattice;
+  ABSL_ASSERT_OK(lattice.SetText("三百五十五"));
+  MecariNode& node0 = *lattice.Insert(0, 2);
+  node0.set_pron("さんびゃく");
+  MecariNode& node1 = *lattice.Insert(2, 3);
+  node1.set_pron("ご");
+  MecariNode& node2 = *lattice.Insert(3, 4);
+  node2.set_pron("じゅー");
+  MecariNode& node3 = *lattice.Insert(4, 5);
+  node3.set_pron("ご");
+  const std::vector<const MecariNode*> nodes = {&node0, &node1, &node2, &node3};
+  const std::vector<KanjiNumeralSpan> spans = {{0, 4, "355", false}};
+
+  auto range = gtl::make_range(
+      TenjiNodeOrSubNodeIterator<MecariNode>(nodes, 0, 0, spans),
+      TenjiNodeOrSubNodeIterator<MecariNode>::end(nodes, spans));
+  EXPECT_THAT(
+      range, ElementsAreArray({NodeOrSubNode<MecariNode>(KanjiNumeralNode{})}));
+  EXPECT_THAT(
+      gtl::make_range(
+          ReverseTenjiNodeOrSubNodeIterator<MecariNode>(range.end()),
+          ReverseTenjiNodeOrSubNodeIterator<MecariNode>(range.begin())),
+      ElementsAreArray({NodeOrSubNode<MecariNode>(KanjiNumeralNode{})}));
+}
+
+TEST(TenjiNodeOrSubNodeIteratorTest, ConsecutiveAndSingleAndIchibanSpans) {
+  MecariLattice lattice;
+  ABSL_ASSERT_OK(lattice.SetText("十九五一番"));
+  MecariNode& node0 = *lattice.Insert(0, 1);  // 十
+  node0.set_pron("じゅー");
+  MecariNode& node1 = *lattice.Insert(1, 2);  // 九
+  node1.set_pron("きゅー");
+  MecariNode& node2 = *lattice.Insert(2, 3);  // 五 (single-node pure span)
+  node2.set_pron("ご");
+  MecariNode& node3 =
+      *lattice.Insert(3, 5);  // 一番 (is_ichiban, not collapsed)
+  node3.set_pron("いちばん");
+  const std::vector<const MecariNode*> nodes = {&node0, &node1, &node2, &node3};
+  const std::vector<KanjiNumeralSpan> spans = {
+      {0, 2, "19", false, false},
+      {2, 3, "5", false, true},
+      {3, 4, "1", true, false},
+  };
+
+  const std::vector<NodeOrSubNode<MecariNode>> expected{
+      KanjiNumeralNode{},
+      KanjiNumeralNode{},
+      NodeAndSubNode<MecariNode>{&node3, &node3.subnodes[0]},
+  };
+  auto range = gtl::make_range(
+      TenjiNodeOrSubNodeIterator<MecariNode>(nodes, 0, 0, spans),
+      TenjiNodeOrSubNodeIterator<MecariNode>::end(nodes, spans));
+  EXPECT_THAT(range, ElementsAreArray(expected));
+
+  std::vector<NodeOrSubNode<MecariNode>> expected_reversed;
+  absl::c_reverse_copy(expected, std::back_inserter(expected_reversed));
+  EXPECT_THAT(gtl::make_range(
+                  ReverseTenjiNodeOrSubNodeIterator<MecariNode>(range.end()),
+                  ReverseTenjiNodeOrSubNodeIterator<MecariNode>(range.begin())),
+              ElementsAreArray(expected_reversed));
+}
+
+TEST(TenjiNodeOrSubNodeIteratorTest, MultiSubnodeSingleNodeKanjiSpan) {
+  MecariLattice lattice;
+  ABSL_ASSERT_OK(lattice.SetText("四月二十七日"));
+  MecariNode& node0 = *lattice.Insert(0, 1);  // 四
+  node0.set_pron("し");
+  MecariNode& node1 = *lattice.Insert(1, 2);  // 月
+  node1.set_pron("がつ");
+  MecariNode& node2 = *lattice.Insert(2, 5);  // 二十七 (3 subnodes)
+  for (const auto& [sp, pr] :
+       std::vector<std::pair<absl::string_view, absl::string_view>>{
+           {"二", "に"}, {"十", "じゅー"}, {"七", "しち"}}) {
+    auto& sub = node2.subnodes.emplace_back();
+    sub.set_spelling(sp);
+    sub.set_pron(pr);
+  }
+  MecariNode& node3 = *lattice.Insert(5, 6);  // 日
+  node3.set_pron("にち");
+  const std::vector<const MecariNode*> nodes = {&node0, &node1, &node2, &node3};
+  const std::vector<KanjiNumeralSpan> spans = {
+      {0, 1, "4", false, true},
+      {2, 3, "27", false, false},
+  };
+
+  const std::vector<NodeOrSubNode<MecariNode>> expected{
+      KanjiNumeralNode{},
+      NodeAndSubNode<MecariNode>{&node1, &node1.subnodes[0]},
+      KanjiNumeralNode{},
+      NodeAndSubNode<MecariNode>{&node3, &node3.subnodes[0]},
+  };
+  auto range = gtl::make_range(
+      TenjiNodeOrSubNodeIterator<MecariNode>(nodes, 0, 0, spans),
+      TenjiNodeOrSubNodeIterator<MecariNode>::end(nodes, spans));
+  EXPECT_THAT(range, ElementsAreArray(expected));
+
+  std::vector<NodeOrSubNode<MecariNode>> expected_reversed;
+  absl::c_reverse_copy(expected, std::back_inserter(expected_reversed));
+  EXPECT_THAT(gtl::make_range(
+                  ReverseTenjiNodeOrSubNodeIterator<MecariNode>(range.end()),
+                  ReverseTenjiNodeOrSubNodeIterator<MecariNode>(range.begin())),
+              ElementsAreArray(expected_reversed));
 }
 
 }  // namespace

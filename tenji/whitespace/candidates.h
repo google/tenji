@@ -17,6 +17,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <vector>
 
 #include "absl/container/inlined_vector.h"
 #include "absl/status/status_macros.h"
@@ -27,6 +29,7 @@
 #include "subako_nlp/unicode/unicode_string.h"
 #include "subako_nlp/unicode/utf8_decode.h"
 #include "tenji/kana_to_tenji.h"
+#include "tenji/kanji_numerals.h"
 #include "tenji/util.h"
 #include "unicode/uchar.h"
 
@@ -105,10 +108,32 @@ template <typename MecariNodeT>
 absl::StatusOr<bool> IsWhitespaceInsertionCandidate(
     const subako_nlp::UnicodeString& text,
     absl::Span<const MecariNodeT* const> nodes, size_t node_index,
-    size_t subnode_index, uint32_t subnode_begin) {
+    size_t subnode_index, uint32_t subnode_begin,
+    std::optional<absl::Span<const KanjiNumeralSpan>> kanji_numeral_spans =
+        std::nullopt) {
   // Never insert a leading space.
   if ((node_index == 0 && subnode_index == 0) || subnode_begin == 0) {
     return false;
+  }
+
+  // Never insert a space inside a converted pure kanji numeral span (neither
+  // between nodes nor between subnodes of a multi-subnode numeral such as
+  // `十七` or `二十七`).
+  {
+    std::vector<KanjiNumeralSpan> computed_spans;
+    absl::Span<const KanjiNumeralSpan> spans;
+    if (kanji_numeral_spans.has_value()) {
+      spans = *kanji_numeral_spans;
+    } else {
+      computed_spans = FindKanjiNumeralSpans<MecariNodeT>(text, nodes);
+      spans = computed_spans;
+    }
+    if (const KanjiNumeralSpan* span =
+            FindPureKanjiNumeralSpanContaining(spans, node_index);
+        span != nullptr &&
+        (node_index > span->begin_node || subnode_index > 0)) {
+      return false;
+    }
   }
 
   const MecariNodeT& node = *nodes[node_index];

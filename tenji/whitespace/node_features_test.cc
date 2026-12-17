@@ -22,6 +22,7 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "protobuf-matchers/protocol-buffer-matchers.h"
+#include "tenji/kanji_numerals.h"
 #include "tenji/tenji_mecari_lattice.h"
 
 namespace tenji::whitespace_internal {
@@ -65,6 +66,23 @@ TEST(NodeFeaturesTest, Subnode) {
               ElementsAreArray({"小野寺", "吟雲", ""}));
   EXPECT_THAT((GetRightSubnodeSpellings<3, MecariNode>(nodes, 0, 1)),
               ElementsAreArray({"吟雲", "", ""}));
+}
+
+TEST(NodeFeaturesTest, KanjiNumeralSpan) {
+  MecariLattice lattice;
+  ABSL_ASSERT_OK(lattice.SetText("十九世紀"));
+  MecariNode* node0 = lattice.Insert(0, 1);
+  node0->set_pron("じゅー");
+  MecariNode* node1 = lattice.Insert(1, 2);
+  node1->set_pron("きゅー");
+  MecariNode* node2 = lattice.Insert(2, 4);
+  node2->set_pron("せいき");
+  const std::vector<const MecariNode*> nodes = {node0, node1, node2};
+  const std::vector<KanjiNumeralSpan> spans = {{0, 2, "19", false}};
+  EXPECT_THAT((GetLeftProns<3, MecariNode>(nodes, 2, 0, spans)),
+              ElementsAreArray({"<NUM>", "", ""}));
+  EXPECT_THAT((GetLeftSubnodeSpellings<3, MecariNode>(nodes, 2, 0, spans)),
+              ElementsAreArray({"<NUM>", "", ""}));
 }
 
 }  // namespace

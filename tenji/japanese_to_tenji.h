@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "absl/container/inlined_vector.h"
+#include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
@@ -35,6 +36,7 @@
 #include "subako_nlp/unicode/unicode_string.h"
 #include "subako_nlp/unicode/utf8_decode.h"
 #include "tenji/kana_to_tenji.h"
+#include "tenji/kanji_numerals.h"
 #include "tenji/special_case_replacements.h"
 #include "tenji/util.h"
 #include "tenji/whitespace/candidates.h"
@@ -100,14 +102,17 @@ absl::StatusOr<std::string> JapaneseToKanaForTenjiFromMecariPath(
   icu::Edits mecari_edits;
   std::string result;
   std::vector<subako_nlp::MaxEntFeature> features_buf;
+  const std::vector<KanjiNumeralSpan> kanji_numeral_spans =
+      FindKanjiNumeralSpans<MecariNodeT>(text, mecari_path);
 
   const auto check_whitespace_insertion_candidate =
       [&](const subako_nlp::UnicodeString& span_text, size_t node_index,
           size_t subnode_index, size_t subnode_begin) -> absl::StatusOr<bool> {
     ABSL_ASSIGN_OR_RETURN(
         const bool is_candidate,
-        IsWhitespaceInsertionCandidate(span_text, mecari_path, node_index,
-                                       subnode_index, subnode_begin));
+        IsWhitespaceInsertionCandidate(
+            span_text, mecari_path, node_index, subnode_index, subnode_begin,
+            absl::MakeConstSpan(kanji_numeral_spans)));
     if (!is_candidate) return false;
     std::string whitespace_diagnostics_buf;
     ABSL_ASSIGN_OR_RETURN(bool should_insert_space,
@@ -116,7 +121,8 @@ absl::StatusOr<std::string> JapaneseToKanaForTenjiFromMecariPath(
                               subnode_begin, &features_buf,
                               whitespace_model_diagnostics == nullptr
                                   ? nullptr
-                                  : &whitespace_diagnostics_buf));
+                                  : &whitespace_diagnostics_buf,
+                              absl::MakeConstSpan(kanji_numeral_spans)));
     if (whitespace_model_diagnostics != nullptr) {
       if (!whitespace_model_diagnostics->empty())
         *whitespace_model_diagnostics += '\n';
@@ -147,6 +153,53 @@ absl::StatusOr<std::string> JapaneseToKanaForTenjiFromMecariPath(
     internal::HandleWhitespaceBeforeNode(should_insert_space,
                                          node.leading_whitespace(text),
                                          mecari_edits, result);
+    if (const KanjiNumeralSpan* kanji_span =
+            FindKanjiNumeralSpanStartingAt(kanji_numeral_spans, node_index);
+        kanji_span != nullptr) {
+      if (kanji_span->is_ichiban) {
+        DCHECK_EQ(kanji_span->end_node, node_index + 1);
+        constexpr absl::string_view kIchibanDigits = "1";
+        constexpr absl::string_view kBanKana = "ばん";
+        constexpr size_t kIchiSurfaceLen = absl::string_view("一").size();
+        constexpr size_t kBanSurfaceLen = absl::string_view("番").size();
+        DCHECK_EQ(node.surface().size(), kIchiSurfaceLen + kBanSurfaceLen);
+        absl::StrAppend(&result, kIchibanDigits, kBanKana);
+        mecari_edits.addReplace(kIchiSurfaceLen, kIchibanDigits.size());
+        mecari_edits.addReplace(kBanSurfaceLen, kBanKana.size());
+      } else {
+        absl::StrAppend(&result, kanji_span->digits);
+        size_t total_bytes = 0;
+        size_t total_code_points = 0;
+        for (size_t k = kanji_span->begin_node; k < kanji_span->end_node; ++k) {
+          absl::string_view surf = mecari_path[k]->surface();
+          total_bytes += surf.size();
+          if (kanji_span->is_positional) {
+            while (!surf.empty()) {
+              subako_nlp::UnsafeConsumeFirstUtf8CodePoint(&surf);
+              ++total_code_points;
+            }
+          }
+        }
+        if (kanji_span->is_positional &&
+            total_code_points == kanji_span->digits.size()) {
+          // Positional digits: align each kanji digit 1:1 with its ASCII digit.
+          for (size_t k = kanji_span->begin_node; k < kanji_span->end_node;
+               ++k) {
+            absl::string_view surf = mecari_path[k]->surface();
+            while (!surf.empty()) {
+              const size_t cp_len =
+                  subako_nlp::FirstUtf8CodePointLen(surf.data());
+              mecari_edits.addReplace(cp_len, 1);
+              surf.remove_prefix(cp_len);
+            }
+          }
+        } else {
+          mecari_edits.addReplace(total_bytes, kanji_span->digits.size());
+        }
+      }
+      node_index = kanji_span->end_node - 1;
+      continue;
+    }
     if (const absl::string_view special_case_replacement =
             internal::GetSpecialCaseReplacement(node.surface());
         !special_case_replacement.empty()) {
