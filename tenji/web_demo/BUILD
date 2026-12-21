@@ -187,6 +187,26 @@ wasm_cc_binary(
 )
 
 ts_library(
+    name = "mode_input_state",
+    srcs = ["mode_input_state.ts"],
+)
+
+ts_library(
+    name = "mode_input_state_test_lib",
+    testonly = True,
+    srcs = ["mode_input_state_test.ts"],
+    deps = [
+        ":mode_input_state",
+    ],
+)
+
+js_test_suite(
+    name = "mode_input_state_test",
+    entry_point = "mode_input_state_test.ts",
+    test_lib = ":mode_input_state_test_lib",
+)
+
+ts_library(
     name = "tenji_alignment",
     srcs = ["tenji_alignment.ts"],
 )
@@ -210,6 +230,7 @@ ts_library(
     name = "index_ts",
     srcs = ["index.ts"],
     deps = [
+        ":mode_input_state",
         ":tenji_alignment",
         "@subako_nlp//subako_nlp/text_lattice/webcomponents/subako_nlp_text_lattice",
     ],

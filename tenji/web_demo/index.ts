@@ -15,6 +15,14 @@
 import 'subako_nlp/text_lattice/webcomponents/subako_nlp_text_lattice/subako-nlp-text-lattice';
 
 import {
+  DEFAULT_MODE,
+  DemoMode,
+  getModeSpec,
+  ModeInputState,
+  ModeSpec,
+  parseDemoMode,
+} from './mode_input_state';
+import {
   buildThreeWayAlignment,
   buildTwoWayAlignment,
   EditsLike,
@@ -107,51 +115,6 @@ declare interface TenjiWasmModule {
 
 declare function loadTenjiWasm(options?: object): Promise<TenjiWasmModule>;
 
-type DemoMode = 'ja_to_tenji' | 'kana_to_tenji' | 'tenji_to_kana';
-
-interface ModeSpec {
-  readonly id: DemoMode;
-  readonly label: string;
-  readonly badge: string;
-  readonly inputLabel: string;
-  readonly placeholder: string;
-  readonly defaultSample: string;
-  readonly alignedSourceLabel: string;
-}
-
-const MODES: readonly ModeSpec[] = [
-  {
-    id: 'ja_to_tenji',
-    label: 'Japanese → Tenji',
-    badge: 'mecari_tenji + ja_tenji_whitespace',
-    inputLabel: 'Japanese input',
-    placeholder: '日本語のテキストを入力してください…',
-    defaultSample: '３月１日は朝からよく晴れている。',
-    alignedSourceLabel: 'Aligned Japanese',
-  },
-  {
-    id: 'kana_to_tenji',
-    label: 'Kana → Tenji',
-    badge: 'embedded rules (no models)',
-    inputLabel: 'Spaced kana input',
-    placeholder:
-      '分かち書きされた仮名を入力してください（例: とーきょーの　23く）…',
-    defaultSample: 'きょーわ　あさから　よく　はれて　いる。',
-    alignedSourceLabel: 'Aligned kana',
-  },
-  {
-    id: 'tenji_to_kana',
-    label: 'Tenji → Hiragana',
-    badge: 'embedded rules (no models)',
-    inputLabel: 'Tenji Braille input',
-    placeholder:
-      '点字（Unicode Braille）を入力してください（例: ⠞⠒⠈⠪⠒⠎⠀⠼⠃⠉⠩）…',
-    defaultSample: '⠈⠪⠒⠄⠀⠁⠱⠡⠑⠀⠜⠩⠀⠥⠛⠟⠀⠃⠙⠲',
-    alignedSourceLabel: 'Aligned Tenji',
-  },
-];
-
-const DEFAULT_MODE: DemoMode = 'ja_to_tenji';
 const MECARI_TENJI_FILENAME = 'mecari_tenji.bin.xz';
 const WHITESPACE_MODEL_FILENAME = 'ja_tenji_whitespace.bin';
 const PRON_ALIGNER_FILENAME = 'mecari_pron_aligner.bin';
@@ -174,14 +137,6 @@ const textDecoder = new TextDecoder();
 
 function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function getModeSpec(modeId: string): ModeSpec {
-  return MODES.find((m) => m.id === modeId) ?? MODES[0];
-}
-
-function isBuiltInSample(text: string): boolean {
-  return MODES.some((m) => m.defaultSample === text);
 }
 
 function getValidatedModelsBaseUrl(): string | null {
@@ -947,15 +902,7 @@ function getSelectedMode(form: HTMLFormElement): DemoMode {
   const checked = form.querySelector<HTMLInputElement>(
     'input[type="radio"][name="mode"]:checked',
   );
-  const raw = checked?.value ?? null;
-  if (
-    raw === 'ja_to_tenji' ||
-    raw === 'kana_to_tenji' ||
-    raw === 'tenji_to_kana'
-  ) {
-    return raw;
-  }
-  return DEFAULT_MODE;
+  return parseDemoMode(checked?.value) ?? DEFAULT_MODE;
 }
 
 function setSelectedMode(form: HTMLFormElement, mode: DemoMode): void {
@@ -969,31 +916,24 @@ function setSelectedMode(form: HTMLFormElement, mode: DemoMode): void {
 
 function populateStateFromUrl(
   form: HTMLFormElement,
-  inputTextArea: HTMLTextAreaElement,
   fineAlignCheckbox: HTMLInputElement,
   showKanaCheckbox: HTMLInputElement,
   highlightSpacesCheckbox: HTMLInputElement,
 ): {
   mode: DemoMode;
   hasExplicitModeParam: boolean;
-  hasExplicitInputParam: boolean;
+  explicitInput: string | undefined;
   showInternals: boolean;
 } {
   const params = new URLSearchParams(window.location.search);
-  const rawMode = params.get('mode')?.replace(/-/g, '_') ?? null;
-  const hasExplicitModeParam =
-    rawMode === 'ja_to_tenji' ||
-    rawMode === 'kana_to_tenji' ||
-    rawMode === 'tenji_to_kana';
-  const mode: DemoMode = hasExplicitModeParam ? rawMode : DEFAULT_MODE;
+  const parsedMode = parseDemoMode(params.get('mode'));
+  const hasExplicitModeParam = parsedMode !== null;
+  const mode: DemoMode = parsedMode ?? DEFAULT_MODE;
   setSelectedMode(form, mode);
 
-  const hasExplicitInputParam = params.has('input');
-  if (hasExplicitInputParam) {
-    inputTextArea.value = params.get('input') ?? '';
-  } else {
-    inputTextArea.value = getModeSpec(mode).defaultSample;
-  }
+  const explicitInput = params.has('input')
+    ? (params.get('input') ?? '')
+    : undefined;
 
   const coarseParam = params.get('coarse');
   fineAlignCheckbox.checked = coarseParam !== '1' && coarseParam !== 'true';
@@ -1016,7 +956,7 @@ function populateStateFromUrl(
   return {
     mode,
     hasExplicitModeParam,
-    hasExplicitInputParam,
+    explicitInput,
     showInternals,
   };
 }
@@ -1194,13 +1134,17 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   const initialUrlState = populateStateFromUrl(
     form,
-    inputTextArea,
     fineAlignCheckbox,
     showKanaCheckbox,
     highlightSpacesCheckbox,
   );
-  let activeMode: DemoMode = initialUrlState.mode;
-  let userEditedInput = initialUrlState.hasExplicitInputParam;
+  const inputState = new ModeInputState(
+    initialUrlState.mode,
+    initialUrlState.explicitInput,
+  );
+  inputTextArea.value = inputState.currentInput;
+  let hasExplicitModeSelection = initialUrlState.hasExplicitModeParam;
+  let hasExplicitInputSelection = initialUrlState.explicitInput !== undefined;
   let showInternals = initialUrlState.showInternals;
 
   let wasmModule: TenjiWasmModule | null = null;
@@ -1434,7 +1378,10 @@ window.addEventListener('DOMContentLoaded', async () => {
   };
 
   const applyInternalsVisibility = (): void => {
-    if (activeMode !== 'ja_to_tenji' || latestInternalsData === null) {
+    if (
+      inputState.activeMode !== 'ja_to_tenji' ||
+      latestInternalsData === null
+    ) {
       internalsBar.classList.add('tenji-hidden');
       internalsPanel.classList.add('tenji-hidden');
       return;
@@ -1503,12 +1450,12 @@ window.addEventListener('DOMContentLoaded', async () => {
     signal: AbortSignal,
   ): ProgressPresenter => ({
     show(message: string, fraction: number | null): void {
-      if (!signal.aborted && getSelectedMode(form) === 'ja_to_tenji') {
+      if (!signal.aborted && inputState.activeMode === 'ja_to_tenji') {
         progress.show(message, fraction);
       }
     },
     setReady(modeSpec: ModeSpec): void {
-      if (!signal.aborted && getSelectedMode(form) === 'ja_to_tenji') {
+      if (!signal.aborted && inputState.activeMode === 'ja_to_tenji') {
         progress.setReady(modeSpec);
       }
     },
@@ -1794,7 +1741,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     const isLoadedOrAvailable =
       probeResult.available ||
       Boolean(engine && engine.isJapaneseToTenjiReady()) ||
-      activeMode === 'ja_to_tenji';
+      inputState.activeMode === 'ja_to_tenji';
     jaRadio.disabled = !isLoadedOrAvailable;
     const pillLabel = jaRadio.closest('label');
     if (pillLabel) {
@@ -1811,9 +1758,10 @@ window.addEventListener('DOMContentLoaded', async () => {
       return;
     }
     const seq = ++requestSequence;
-    activeMode = getSelectedMode(form);
+    const activeMode = inputState.activeMode;
     const modeSpec = getModeSpec(activeMode);
     const rawInput = inputTextArea.value;
+    inputState.setCurrentInput(rawInput);
 
     clearError();
     updateModeChrome(activeMode);
@@ -2058,14 +2006,76 @@ window.addEventListener('DOMContentLoaded', async () => {
         seq !== requestSequence &&
         !hasInFlightModelLoad() &&
         (inputTextArea.value.length === 0 ||
-          getSelectedMode(form) !== 'ja_to_tenji')
+          inputState.activeMode !== 'ja_to_tenji')
       ) {
-        progress.setReady(getModeSpec(getSelectedMode(form)));
+        progress.setReady(getModeSpec(inputState.activeMode));
       }
     }
   };
 
-  updateModeChrome(activeMode);
+  updateModeChrome(inputState.activeMode);
+
+  clearInputBtn.addEventListener('click', () => {
+    inputState.setCurrentInput('');
+    inputTextArea.value = '';
+    void runConversion();
+    inputTextArea.focus();
+  });
+
+  inputTextArea.addEventListener('input', () => {
+    inputState.setCurrentInput(inputTextArea.value);
+    void runConversion();
+  });
+
+  form.addEventListener('change', (event: Event) => {
+    if (
+      event.target instanceof HTMLInputElement &&
+      event.target.name === 'mode'
+    ) {
+      const nextMode = getSelectedMode(form);
+      hasExplicitModeSelection = true;
+      if (nextMode !== inputState.activeMode) {
+        inputTextArea.value = inputState.switchMode(
+          nextMode,
+          inputTextArea.value,
+        );
+        updateModeChrome(inputState.activeMode);
+      }
+      void runConversion();
+      return;
+    }
+    if (
+      event.target === inputTextArea &&
+      inputTextArea.value !== inputState.currentInput
+    ) {
+      inputState.setCurrentInput(inputTextArea.value);
+      void runConversion();
+    }
+  });
+
+  form.addEventListener('submit', (event: Event) => {
+    event.preventDefault();
+    void runConversion();
+  });
+
+  window.addEventListener('popstate', () => {
+    inputState.setCurrentInput(inputTextArea.value);
+    const popped = populateStateFromUrl(
+      form,
+      fineAlignCheckbox,
+      showKanaCheckbox,
+      highlightSpacesCheckbox,
+    );
+    inputTextArea.value = inputState.applyUrlNavigation(
+      popped.mode,
+      popped.explicitInput,
+    );
+    hasExplicitModeSelection = popped.hasExplicitModeParam;
+    hasExplicitInputSelection = popped.explicitInput !== undefined;
+    showInternals = popped.showInternals;
+    updateModeChrome(inputState.activeMode);
+    void runConversion();
+  });
 
   try {
     progress.show('Loading Tenji WebAssembly runtime…', null);
@@ -2078,14 +2088,18 @@ window.addEventListener('DOMContentLoaded', async () => {
 
     if (
       !jaProbeResult.available &&
-      !initialUrlState.hasExplicitModeParam &&
-      activeMode === 'ja_to_tenji'
+      !hasExplicitModeSelection &&
+      inputState.activeMode === 'ja_to_tenji'
     ) {
-      activeMode = 'kana_to_tenji';
-      setSelectedMode(form, activeMode);
-      if (!userEditedInput) {
-        inputTextArea.value = getModeSpec(activeMode).defaultSample;
-      }
+      inputState.setCurrentInput(inputTextArea.value);
+      const transferCurrentInput =
+        hasExplicitInputSelection ||
+        inputState.currentInput !== getModeSpec('ja_to_tenji').defaultSample;
+      inputTextArea.value = inputState.fallbackInitialMode('kana_to_tenji', {
+        transferCurrentInput,
+      });
+      setSelectedMode(form, inputState.activeMode);
+      updateModeChrome(inputState.activeMode);
     }
     applyJapaneseModeAvailability(jaProbeResult);
 
@@ -2102,7 +2116,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         if (
           retryIfUnloaded &&
           result.available &&
-          activeMode === 'ja_to_tenji' &&
+          inputState.activeMode === 'ja_to_tenji' &&
           engine !== null &&
           !engine.isJapaneseToTenjiReady() &&
           inputTextArea.value.length > 0
@@ -2118,30 +2132,6 @@ window.addEventListener('DOMContentLoaded', async () => {
     });
     window.addEventListener('offline', () => {
       refreshModelAvailability(false);
-    });
-
-    clearInputBtn.addEventListener('click', () => {
-      userEditedInput = true;
-      inputTextArea.value = '';
-      ++requestSequence;
-      clearError();
-      if (
-        activeMode !== 'ja_to_tenji' ||
-        (engine !== null && engine.isJapaneseToTenjiReady()) ||
-        !hasInFlightModelLoad()
-      ) {
-        progress.setReady(getModeSpec(activeMode));
-      }
-      syncUrlFromState(
-        activeMode,
-        '',
-        fineAlignCheckbox.checked,
-        showKanaCheckbox.checked,
-        highlightSpacesCheckbox.checked,
-        showInternals,
-      );
-      clearOutputs();
-      inputTextArea.focus();
     });
 
     copyOutputBtn.addEventListener('click', () => {
@@ -2196,7 +2186,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       showInternals = !showInternals;
       applyInternalsVisibility();
       syncUrlFromState(
-        activeMode,
+        inputState.activeMode,
         inputTextArea.value,
         fineAlignCheckbox.checked,
         showKanaCheckbox.checked,
@@ -2205,33 +2195,14 @@ window.addEventListener('DOMContentLoaded', async () => {
       );
     });
 
-    inputTextArea.addEventListener('input', () => {
-      userEditedInput = !isBuiltInSample(inputTextArea.value);
-      void runConversion();
-    });
-
-    form.addEventListener('change', (event: Event) => {
-      if (
-        event.target instanceof HTMLInputElement &&
-        event.target.name === 'mode'
-      ) {
-        const nextMode = getSelectedMode(form);
-        if (!userEditedInput || isBuiltInSample(inputTextArea.value)) {
-          inputTextArea.value = getModeSpec(nextMode).defaultSample;
-          userEditedInput = false;
-        }
-      }
-      void runConversion();
-    });
-
     outputToolbar.addEventListener('change', (event: Event) => {
       if (event.target === showKanaCheckbox) {
         spacedKanaRow.classList.toggle(
           'tenji-hidden',
-          activeMode !== 'ja_to_tenji' || !showKanaCheckbox.checked,
+          inputState.activeMode !== 'ja_to_tenji' || !showKanaCheckbox.checked,
         );
         syncUrlFromState(
-          activeMode,
+          inputState.activeMode,
           inputTextArea.value,
           fineAlignCheckbox.checked,
           showKanaCheckbox.checked,
@@ -2246,7 +2217,7 @@ window.addEventListener('DOMContentLoaded', async () => {
           highlightSpacesCheckbox.checked,
         );
         syncUrlFromState(
-          activeMode,
+          inputState.activeMode,
           inputTextArea.value,
           fineAlignCheckbox.checked,
           showKanaCheckbox.checked,
@@ -2255,26 +2226,6 @@ window.addEventListener('DOMContentLoaded', async () => {
         );
         return;
       }
-      void runConversion();
-    });
-
-    form.addEventListener('submit', (event: Event) => {
-      event.preventDefault();
-      void runConversion();
-    });
-
-    window.addEventListener('popstate', () => {
-      const popped = populateStateFromUrl(
-        form,
-        inputTextArea,
-        fineAlignCheckbox,
-        showKanaCheckbox,
-        highlightSpacesCheckbox,
-      );
-      activeMode = popped.mode;
-      userEditedInput = popped.hasExplicitInputParam;
-      showInternals = popped.showInternals;
-      updateModeChrome(activeMode);
       void runConversion();
     });
 

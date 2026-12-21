@@ -182,12 +182,13 @@ If the system's shared `libc++.so` is older than 22 (such as Debian 13's
 `-Wl,-rpath`), link `libc++` statically, or build inside the CI Docker image
 from [`.github/workflows/tests.yml`](.github/workflows/tests.yml).
 
-The web demo test (`//tenji/web_demo:tenji_alignment_test`) runs Jasmine in
-headless Chromium and requires `chromium-headless-shell` and `node-jasmine`. To
-run only the C++ tests without those packages:
+The web demo tests (`//tenji/web_demo:mode_input_state_test` and
+`//tenji/web_demo:tenji_alignment_test`) run Jasmine in headless Chromium and
+require `chromium-headless-shell` and `node-jasmine`. To run only the C++ tests
+without those packages:
 
 ```bash
-bazel test -- //... -//tenji/web_demo:tenji_alignment_test
+bazel test -- //... -//tenji/web_demo:mode_input_state_test -//tenji/web_demo:tenji_alignment_test
 ```
 
 ### Running Binaries
