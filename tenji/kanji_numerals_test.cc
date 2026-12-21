@@ -405,6 +405,42 @@ TEST(FindKanjiNumeralSpansTest, EdgeCases) {
       ElementsAre(KanjiNumeralSpan{0, 1, "20", false, false}));
 }
 
+TEST(FindKanjiNumeralSpansTest, ElongatedDigitProns) {
+  // Elongated on'yomi digit readings in Tenji (にい, しい, ごお, くー).
+  EXPECT_THAT(FindSpans("二〇二六年", {{"二", "に"},
+                                       {"〇", "ぜろ"},
+                                       {"二", "にい"},
+                                       {"六", "ろく"},
+                                       {"年", "ねん"}}),
+              ElementsAre(KanjiNumeralSpan{0, 4, "2026", false, true}));
+  EXPECT_THAT(
+      FindSpans(
+          "二四五九",
+          {{"二", "にい"}, {"四", "しい"}, {"五", "ごお"}, {"九", "くー"}}),
+      ElementsAre(KanjiNumeralSpan{0, 4, "2459", false, true}));
+  EXPECT_THAT(FindSpans("二六", {{"二", "にい"}, {"六", "ろく"}}),
+              ElementsAre(KanjiNumeralSpan{0, 2, "26", false, true}));
+  EXPECT_THAT(
+      FindSpans(
+          "一九二六年",
+          {{"一", "いち"}, {"九", "く"}, {"二六", "にいろく"}, {"年", "ねん"}}),
+      ElementsAre(KanjiNumeralSpan{0, 3, "1926", false, true}));
+  EXPECT_THAT(FindSpans("五人", {{"五", "ごお"}, {"人", "にん"}}),
+              ElementsAre(KanjiNumeralSpan{0, 1, "5", false, true}));
+
+  // Non-Tenji elongated forms and elongated kun'yomi readings stay in kana.
+  EXPECT_THAT(
+      FindSpans("二四五", {{"二", "にー"}, {"四", "しー"}, {"五", "ごー"}}),
+      IsEmpty());
+  EXPECT_THAT(
+      FindSpans(
+          "一二三四",
+          {{"一", "ひい"}, {"二", "ふう"}, {"三", "みい"}, {"四", "よー"}}),
+      IsEmpty());
+  EXPECT_THAT(FindSpans("六八", {{"六", "むう"}, {"八", "やあ"}}), IsEmpty());
+  EXPECT_THAT(FindSpans("十", {{"十", "とお"}}), IsEmpty());
+}
+
 TEST(FindKanjiNumeralSpansTest, LookupHelpers) {
   const std::vector<KanjiNumeralSpan> spans = {
       {0, 2, "19", false, false},

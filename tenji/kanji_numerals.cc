@@ -106,14 +106,14 @@ bool IsAsciiNumericSurface(absl::string_view surface) {
 absl::Span<const absl::string_view> DigitOnyomiProns(int digit) {
   static constexpr absl::string_view kZero[] = {"ぜろ", "れー", "れい"};
   static constexpr absl::string_view kOne[] = {"いち", "いっ"};
-  static constexpr absl::string_view kTwo[] = {"に"};
+  static constexpr absl::string_view kTwo[] = {"に", "にい"};
   static constexpr absl::string_view kThree[] = {"さん"};
-  static constexpr absl::string_view kFour[] = {"し", "よん", "よ"};
-  static constexpr absl::string_view kFive[] = {"ご"};
+  static constexpr absl::string_view kFour[] = {"し", "しい", "よん", "よ"};
+  static constexpr absl::string_view kFive[] = {"ご", "ごお"};
   static constexpr absl::string_view kSix[] = {"ろく", "ろっ"};
   static constexpr absl::string_view kSeven[] = {"しち", "なな"};
   static constexpr absl::string_view kEight[] = {"はち", "はっ"};
-  static constexpr absl::string_view kNine[] = {"きゅー", "く"};
+  static constexpr absl::string_view kNine[] = {"きゅー", "く", "くー"};
   switch (digit) {
     case 0:
       return kZero;
