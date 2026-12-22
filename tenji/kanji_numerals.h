@@ -24,6 +24,7 @@
 #include "absl/strings/match.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "mecari/semiotic/japanese_semiotic_type.h"
 #include "subako_nlp/unicode/unicode_string.h"
 
 namespace tenji {
@@ -51,14 +52,18 @@ namespace kanji_numerals_internal {
 
 struct NodeView {
   absl::string_view surface;
-  // Pronunciation of the first subnode (or sole subnode when
-  // `has_single_subnode` is true), or empty if `subnodes` is empty.
-  absl::string_view pron;
+  // Pronunciation of the first subnode, or empty if `subnodes` is empty.
+  absl::string_view first_pron;
+  // Pronunciation of the last subnode, or empty if `subnodes` is empty.
+  absl::string_view last_pron;
+  mecari::JapaneseSemioticType semiotic_type =
+      mecari::JapaneseSemioticType::NONE;
   bool has_single_subnode = false;
-  // True when `subnodes.size() > 1`, every subnode has a non-empty spelling
-  // whose concatenation equals `surface`, and every `(spelling, pron)` pair is
-  // a valid place-value kanji numeral piece (e.g. `十七` -> `十/じゅー` +
-  // `七/しち`, `二十七` -> `二/に` + `十/じゅー` + `七/しち`).
+  // True when `semiotic_type == NONE`, `subnodes.size() > 1`, every subnode has
+  // a non-empty spelling whose concatenation equals `surface`, and every
+  // `(spelling, pron)` pair is a valid place-value kanji numeral piece (e.g.
+  // `十七` -> `十/じゅー` + `七/しち`, `二十七` -> `二/に` + `十/じゅー` +
+  // `七/しち`).
   bool has_valid_place_value_subnodes = false;
   bool has_leading_whitespace = false;
 };
@@ -87,7 +92,8 @@ std::vector<KanjiNumeralSpan> FindKanjiNumeralSpans(
   for (const MecariNodeT* node : nodes) {
     const bool has_single = node->subnodes.size() == 1;
     bool has_valid_place_value_subnodes = false;
-    if (node->subnodes.size() > 1) {
+    if (node->semiotic_type == mecari::JapaneseSemioticType::NONE &&
+        node->subnodes.size() > 1) {
       absl::string_view remaining = node->surface();
       bool all_match = true;
       for (const auto& subnode : node->subnodes) {
@@ -104,8 +110,11 @@ std::vector<KanjiNumeralSpan> FindKanjiNumeralSpans(
     }
     views.push_back(kanji_numerals_internal::NodeView{
         .surface = node->surface(),
-        .pron = node->subnodes.empty() ? absl::string_view{}
-                                       : node->subnodes[0].pron(),
+        .first_pron = node->subnodes.empty() ? absl::string_view{}
+                                             : node->subnodes.front().pron(),
+        .last_pron = node->subnodes.empty() ? absl::string_view{}
+                                            : node->subnodes.back().pron(),
+        .semiotic_type = node->semiotic_type,
         .has_single_subnode = has_single,
         .has_valid_place_value_subnodes = has_valid_place_value_subnodes,
         .has_leading_whitespace = !node->leading_whitespace(text).empty(),

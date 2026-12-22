@@ -295,6 +295,7 @@ cc_library(
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:string_view",
         "@abseil-cpp//absl/types:span",
+        "@mecari//mecari/semiotic:japanese_semiotic_type",
         "@subako_nlp//subako_nlp/unicode:unicode_string",
         "@subako_nlp//subako_nlp/unicode:utf8_decode",
     ],
@@ -309,6 +310,7 @@ cc_test(
         "//tenji/testing:tenji_test_main",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/strings:string_view",
+        "@mecari//mecari/semiotic:japanese_semiotic_type",
     ],
 )
 

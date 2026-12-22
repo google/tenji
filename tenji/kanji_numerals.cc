@@ -26,11 +26,13 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "mecari/semiotic/japanese_semiotic_type.h"
 #include "subako_nlp/unicode/utf8_decode.h"
 
 namespace tenji {
 namespace {
 
+using ::mecari::JapaneseSemioticType;
 using ::tenji::kanji_numerals_internal::NodeView;
 
 int KanjiDigitValue(char32_t cp) {
@@ -101,6 +103,39 @@ bool IsAsciiNumericSurface(absl::string_view surface) {
     return false;
   }
   return has_digit;
+}
+
+bool IsConvertibleSemioticType(JapaneseSemioticType type) {
+  switch (type) {
+    case JapaneseSemioticType::INTEGER:
+    case JapaneseSemioticType::DIGITS:
+    case JapaneseSemioticType::DIGITS_S:
+    case JapaneseSemioticType::DIGITS_ZERO_REI:
+    case JapaneseSemioticType::DIGITS_ZERO_REI_S:
+    case JapaneseSemioticType::DIGITS_ZERO_MARU:
+    case JapaneseSemioticType::DIGITS_ZERO_MARU_S:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool IsZeroMaruSemioticType(JapaneseSemioticType type) {
+  return type == JapaneseSemioticType::DIGITS_ZERO_MARU ||
+         type == JapaneseSemioticType::DIGITS_ZERO_MARU_S;
+}
+
+// Kun'yomi counter/date readings produced by Mecari's counter sandhi rules on
+// semiotic INTEGER nodes (e.g. `一人/ひとり`, `三日/みっか`, `十日/とーか`,
+// `一つ/ひとつ`, `四つ/よっつ`, `一箱/ひとはこ`, `三部屋/みへや`). In Japanese
+// Braille these stay in kana, except for `十四日` (`14か`) and `二十四日`
+// (`24か`).
+bool IsKunyomiSandhiPron(absl::string_view pron) {
+  return pron == "ひと" || pron == "ふた" || pron == "ふつ" || pron == "み" ||
+         pron == "みっ" || pron == "よっ" || pron == "いつ" || pron == "むい" ||
+         pron == "むっ" || pron == "なの" || pron == "よー" || pron == "よう" ||
+         pron == "や" || pron == "やっ" || pron == "ここの" || pron == "とー" ||
+         pron == "とお";
 }
 
 absl::Span<const absl::string_view> DigitOnyomiProns(int digit) {
@@ -186,24 +221,26 @@ bool IsStandardMultiDigitPron(absl::Span<const int> digits,
   return false;
 }
 
-// Validates that a node inside a place-value kanji numeral span has a standard
-// numeric reading (not a kun'yomi or proper-noun reading such as `二十{はつ}`,
-// `十{とー}`, `八百{やお}`, `九十九{つくも}`, `五十六{いそろく}`).
+// Validates that a non-semiotic node inside a place-value kanji numeral span
+// has a standard numeric reading (not a kun'yomi or proper-noun reading such as
+// `二十{はつ}`, `十{とー}`, `八百{やお}`, `九十九{つくも}`,
+// `五十六{いそろく}`).
 bool IsValidPlaceValueNodePron(const NodeView& node) {
   if (node.has_valid_place_value_subnodes) return true;
   if (!node.has_single_subnode) return false;
   return kanji_numerals_internal::IsValidPlaceValuePiece(node.surface,
-                                                         node.pron);
+                                                         node.first_pron);
 }
 
-bool CanJoinKanjiNumeralRun(const NodeView& node) {
-  return (node.has_single_subnode || node.has_valid_place_value_subnodes) &&
+bool CanJoinNonSemioticKanjiRun(const NodeView& node) {
+  return node.semiotic_type == JapaneseSemioticType::NONE &&
+         (node.has_single_subnode || node.has_valid_place_value_subnodes) &&
          IsPureSubMyriadKanjiNumeral(node.surface);
 }
 
 bool IsFollowedByDayKa(const NodeView* next) {
   return next != nullptr && absl::StartsWith(next->surface, "日") &&
-         absl::StartsWith(next->pron, "か");
+         absl::StartsWith(next->first_pron, "か");
 }
 
 bool IsFollowedByNonNumericSuffix(const NodeView* next) {
@@ -213,11 +250,11 @@ bool IsFollowedByNonNumericSuffix(const NodeView* next) {
   // Approximate suffixes (e.g. 十数人, 百数十人, 二十数年, 十余年, 百余名,
   // 千余人, 十余日).
   if (absl::StartsWith(next->surface, "数") &&
-      absl::StartsWith(next->pron, "すー")) {
+      absl::StartsWith(next->first_pron, "すー")) {
     return true;
   }
   if (absl::StartsWith(next->surface, "余") &&
-      absl::StartsWith(next->pron, "よ")) {
+      absl::StartsWith(next->first_pron, "よ")) {
     return true;
   }
   return false;
@@ -225,21 +262,26 @@ bool IsFollowedByNonNumericSuffix(const NodeView* next) {
 
 bool IsIndefiniteQuantifierPrefix(const NodeView& prev) {
   if (!prev.has_single_subnode) return false;
-  return (prev.surface == "数" && prev.pron == "すー") ||
-         (prev.surface == "何" && prev.pron == "なん") ||
-         (prev.surface == "幾" && prev.pron == "いく");
+  return (prev.surface == "数" && prev.first_pron == "すー") ||
+         (prev.surface == "何" && prev.first_pron == "なん") ||
+         (prev.surface == "幾" && prev.first_pron == "いく");
 }
 
 bool IsKunyomiCounterOrIdiom(const NodeView& node, const NodeView* next) {
-  if (!node.has_single_subnode || next == nullptr) return false;
-  const bool is_four_yo = node.surface == "四" && node.pron == "よ";
-  const bool is_seven_nana = node.surface == "七" && node.pron == "なな";
+  if (next == nullptr) return false;
+  const bool is_four_yo =
+      absl::EndsWith(node.surface, "四") && node.last_pron == "よ";
+  const bool is_seven_nana =
+      absl::EndsWith(node.surface, "七") && node.last_pron == "なな";
   if (!is_four_yo && !is_seven_nana) return false;
   if (next->surface == "つ" || next->surface == "ツ" || next->surface == "ッ") {
     return true;
   }
-  if ((next->surface == "重" && next->pron == "え") ||
-      (next->surface == "月" && next->pron == "つき")) {
+  if ((next->surface == "重" && next->first_pron == "え") ||
+      (next->surface == "月" && next->first_pron == "つき")) {
+    return true;
+  }
+  if (is_four_yo && (next->surface == "晩" || next->surface == "部屋")) {
     return true;
   }
   if (is_seven_nana && (next->surface == "不思議" || next->surface == "転び")) {
@@ -260,6 +302,88 @@ bool IsNumericIchibanSuffix(absl::string_view next_surface) {
     if (next_surface == suffix) return true;
   }
   return false;
+}
+
+std::optional<KanjiNumeralSpan> TryConvertSemioticKanjiNode(
+    absl::Span<const NodeView> nodes, size_t i) {
+  const NodeView& node = nodes[i];
+  if (node.last_pron.empty()) return std::nullopt;
+
+  const NodeView* next =
+      (i + 1 < nodes.size() && !nodes[i + 1].has_leading_whitespace)
+          ? &nodes[i + 1]
+          : nullptr;
+  if (IsFollowedByNonNumericSuffix(next) ||
+      IsKunyomiCounterOrIdiom(node, next)) {
+    return std::nullopt;
+  }
+
+  absl::string_view rest = node.surface;
+  const bool starts_with_power =
+      KanjiSubMyriadPower(subako_nlp::UnsafeConsumeFirstUtf8CodePoint(&rest)) !=
+      -1;
+  bool has_power = starts_with_power;
+  while (!has_power && !rest.empty()) {
+    if (KanjiSubMyriadPower(
+            subako_nlp::UnsafeConsumeFirstUtf8CodePoint(&rest)) != -1) {
+      has_power = true;
+    }
+  }
+
+  if (starts_with_power && i > 0 && !node.has_leading_whitespace &&
+      (IsAsciiNumericSurface(nodes[i - 1].surface) ||
+       IsIndefiniteQuantifierPrefix(nodes[i - 1]))) {
+    return std::nullopt;
+  }
+
+  const bool followed_by_day_ka = IsFollowedByDayKa(next);
+  if (has_power) {
+    const std::optional<int> parsed = ParseSubMyriadKanjiNumeral(node.surface);
+    if (!parsed.has_value()) return std::nullopt;
+    // Special kun'yomi dates `十日` (`とーか`) and `二十日` (`はつか`) stay in
+    // kana.
+    if (followed_by_day_ka && (*parsed <= 10 || *parsed == 20)) {
+      return std::nullopt;
+    }
+    // Exception in Japanese Braille: `十四日` (`14か`) and `二十四日` (`24か`)
+    // are written as numbers even though `四` is read `よっ`.
+    const bool is_14_or_24_day_ka =
+        followed_by_day_ka && (*parsed == 14 || *parsed == 24);
+    if (IsKunyomiSandhiPron(node.last_pron) &&
+        !(is_14_or_24_day_ka && node.last_pron == "よっ")) {
+      return std::nullopt;
+    }
+    return KanjiNumeralSpan{
+        .begin_node = i,
+        .end_node = i + 1,
+        .digits = absl::StrCat(*parsed),
+        .is_ichiban = false,
+        .is_positional = false,
+    };
+  }
+
+  std::string ascii_digits;
+  bool all_zero = true;
+  for (absl::string_view s = node.surface; !s.empty();) {
+    const int d =
+        KanjiDigitValue(subako_nlp::UnsafeConsumeFirstUtf8CodePoint(&s));
+    ascii_digits.push_back(static_cast<char>('0' + d));
+    if (d != 0) all_zero = false;
+  }
+  // Placeholder circle marks (`〇`, `〇〇` read `まる`) stay in kana.
+  if (IsZeroMaruSemioticType(node.semiotic_type) && all_zero) {
+    return std::nullopt;
+  }
+  if (followed_by_day_ka || IsKunyomiSandhiPron(node.last_pron)) {
+    return std::nullopt;
+  }
+  return KanjiNumeralSpan{
+      .begin_node = i,
+      .end_node = i + 1,
+      .digits = std::move(ascii_digits),
+      .is_ichiban = false,
+      .is_positional = true,
+  };
 }
 
 }  // namespace
@@ -322,14 +446,26 @@ std::vector<KanjiNumeralSpan> FindKanjiNumeralSpansFromNodeViews(
   std::vector<KanjiNumeralSpan> spans;
   size_t i = 0;
   while (i < nodes.size()) {
-    // Handle lexicalized `一番` (`いちばん`) when followed by an ordinal or
+    // 1. Semiotic pure sub-myriad Kanji numeral node populated by Mecari.
+    if (IsConvertibleSemioticType(nodes[i].semiotic_type) &&
+        IsPureSubMyriadKanjiNumeral(nodes[i].surface)) {
+      if (std::optional<KanjiNumeralSpan> span =
+              TryConvertSemioticKanjiNode(nodes, i);
+          span.has_value()) {
+        spans.push_back(*std::move(span));
+      }
+      ++i;
+      continue;
+    }
+
+    // 2. Lexicalized `一番` (`いちばん`) when followed by an ordinal or
     // numbered-item suffix (e.g. `一番目` -> `1ばんめ`, `一番乗り` ->
     // `1ばんのり`).
     if (nodes[i].has_single_subnode && nodes[i].surface == "一番" &&
-        nodes[i].pron == "いちばん") {
-      const bool preceded_by_numeral = i > 0 &&
-                                       !nodes[i].has_leading_whitespace &&
-                                       CanJoinKanjiNumeralRun(nodes[i - 1]);
+        nodes[i].first_pron == "いちばん") {
+      const bool preceded_by_numeral =
+          i > 0 && !nodes[i].has_leading_whitespace &&
+          IsPureSubMyriadKanjiNumeral(nodes[i - 1].surface);
       if (!preceded_by_numeral && i + 1 < nodes.size() &&
           !nodes[i + 1].has_leading_whitespace &&
           IsNumericIchibanSuffix(nodes[i + 1].surface)) {
@@ -344,16 +480,18 @@ std::vector<KanjiNumeralSpan> FindKanjiNumeralSpansFromNodeViews(
       continue;
     }
 
-    if (!CanJoinKanjiNumeralRun(nodes[i])) {
+    // 3. Fallback for non-semiotic dictionary Kanji numeral nodes that Mecari
+    // emits without a semiotic tag (e.g. split `十`+`二`+`月`, `十`+`七`+`日`,
+    // `三百`+`五`+`十`+`五`, or single digits with alternate on'yomi such as
+    // `七/しち` in `七人` and `九/く` in `九年`).
+    if (!CanJoinNonSemioticKanjiRun(nodes[i])) {
       ++i;
       continue;
     }
 
-    // Collect the maximal contiguous run of pure sub-myriad kanji-numeral nodes
-    // without intervening whitespace.
     size_t j = i + 1;
     while (j < nodes.size() && !nodes[j].has_leading_whitespace &&
-           CanJoinKanjiNumeralRun(nodes[j])) {
+           CanJoinNonSemioticKanjiRun(nodes[j])) {
       ++j;
     }
 
@@ -375,15 +513,14 @@ std::vector<KanjiNumeralSpan> FindKanjiNumeralSpansFromNodeViews(
       absl::StrAppend(&concat_surface, nodes[k].surface);
       absl::string_view rest = nodes[k].surface;
       while (!rest.empty()) {
-        const char32_t cp = subako_nlp::UnsafeConsumeFirstUtf8CodePoint(&rest);
-        if (KanjiSubMyriadPower(cp) != -1) has_power = true;
+        if (KanjiSubMyriadPower(
+                subako_nlp::UnsafeConsumeFirstUtf8CodePoint(&rest)) != -1) {
+          has_power = true;
+        }
       }
     }
 
     if (has_power) {
-      // Do not convert a power kanji immediately following an Arabic digit node
-      // (e.g. `3千万` -> `3ぜんまん`, `3千3百円` -> `3ぜん3びゃくえん`) or an
-      // indefinite quantifier prefix (e.g. `幾百人`, split `数十`/`何百`).
       if (starts_with_power && i > 0 && !nodes[i].has_leading_whitespace &&
           (IsAsciiNumericSurface(nodes[i - 1].surface) ||
            IsIndefiniteQuantifierPrefix(nodes[i - 1]))) {
@@ -399,8 +536,6 @@ std::vector<KanjiNumeralSpan> FindKanjiNumeralSpansFromNodeViews(
       }
 
       const bool followed_by_day_ka = IsFollowedByDayKa(next);
-      // Special kun'yomi dates `十日` (`とーか`) and `二十日` (`はつか`) stay
-      // in kana.
       if (followed_by_day_ka && (*parsed <= 10 || *parsed == 20)) {
         i = j;
         continue;
@@ -415,11 +550,9 @@ std::vector<KanjiNumeralSpan> FindKanjiNumeralSpansFromNodeViews(
           }
           continue;
         }
-        // Exception in Japanese Braille: `十四日` (`14か`) and `二十四日`
-        // (`24か`) are written as numbers even though `四` is read `よっ`.
         if (k == j - 1 && (*parsed == 14 || *parsed == 24) &&
             followed_by_day_ka && nodes[k].has_single_subnode &&
-            nodes[k].surface == "四" && nodes[k].pron == "よっ") {
+            nodes[k].surface == "四" && nodes[k].first_pron == "よっ") {
           continue;
         }
         all_valid = false;
@@ -447,12 +580,13 @@ std::vector<KanjiNumeralSpan> FindKanjiNumeralSpansFromNodeViews(
     }
 
     if (j - i == 1) {
+      // Single non-semiotic Kanji digit node (e.g. `七/しち` in `七人`, `九/く`
+      // in `九年`). Single multi-digit-only lexicon nodes (e.g. `九九`,
+      // `七五三`, `二三`, `四五`, `一二三`) are lexicalized words and stay in
+      // kana.
       if (nodes[i].has_single_subnode && ascii_digits.size() == 1) {
-        // Single kanji digit node: require a standard numeric reading and
-        // preserve kun'yomi dates (`二日`..`九日`), native counters (`四つ`,
-        // `七つ`, `四重{よえ}`, `四月{よつき}`), and idioms (`七不思議`).
         const int digit = ascii_digits[0] - '0';
-        if (IsStandardDigitPron(digit, nodes[i].pron) &&
+        if (IsStandardDigitPron(digit, nodes[i].first_pron) &&
             !IsFollowedByDayKa(next) &&
             !IsKunyomiCounterOrIdiom(nodes[i], next)) {
           spans.push_back(KanjiNumeralSpan{
@@ -464,18 +598,13 @@ std::vector<KanjiNumeralSpan> FindKanjiNumeralSpansFromNodeViews(
           });
         }
       }
-      // Single multi-digit-only lexicon nodes (e.g. `九九{くく}`,
-      // `八九{はっく}`, `二三{にさん}`, `四五{しご}`, `七五三{しめ}`,
-      // `一二三{ひふみ}`) are lexicalized nouns, idioms, or approximate ranges
-      // and stay in kana.
       i = j;
       continue;
     }
 
-    // Multi-node positional digit sequence (e.g. `一九世紀`, `一九四五年`,
-    // `二〇二六年`, `〇三`). Require standard numeric readings on every node so
-    // circle marks (`〇{まる}`), kun'yomi sequences (`一{ひ}二{ふ}三{み}`), and
-    // non-numeric proper nouns stay in kana.
+    // Multi-node non-semiotic positional digit run (e.g. alternate on'yomi
+    // readings like `一九四五` -> `いち く し ご` or `〇七` -> `ぜろ しち`,
+    // and backward compatibility with models trained without Kanji semiotics).
     bool valid_positional = !IsKunyomiCounterOrIdiom(nodes[j - 1], next) &&
                             !IsFollowedByDayKa(next);
     for (size_t k = i; valid_positional && k < j; ++k) {
@@ -488,7 +617,7 @@ std::vector<KanjiNumeralSpan> FindKanjiNumeralSpansFromNodeViews(
         const char32_t cp = subako_nlp::UnsafeConsumeFirstUtf8CodePoint(&rest);
         node_digits.push_back(KanjiDigitValue(cp));
       }
-      if (!IsStandardMultiDigitPron(node_digits, nodes[k].pron)) {
+      if (!IsStandardMultiDigitPron(node_digits, nodes[k].first_pron)) {
         valid_positional = false;
         break;
       }
