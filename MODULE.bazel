@@ -19,7 +19,7 @@ module(
 
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
-bazel_dep(name = "rules_cc", version = "0.2.30")
+bazel_dep(name = "rules_cc", version = "0.2.31")
 bazel_dep(name = "rules_license", version = "1.0.0")
 bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_proto", version = "7.1.0")
@@ -72,7 +72,7 @@ single_version_override(
 # Pin abseil-cpp to a commit compatible with gloop.
 git_override(
     module_name = "abseil-cpp",
-    commit = "79ededf35892ebcfe81effc93bbbc5e334b17d62",
+    commit = "c74b5eef58a62c50fff819c69773e93ef9afd356",
     remote = "https://github.com/abseil/abseil-cpp",
 )
 
@@ -80,7 +80,7 @@ git_override(
 # WASM builds of portable gloop libraries used by the web demo.
 git_override(
     module_name = "gloop",
-    commit = "0089dbae30c17a371d33061d9c92b4e366449925",
+    commit = "ecf1492b40015f1958f4cf2f66a25ed0c64ddc4b",
     patch_cmds = [
         "sed -i 's/^#if !defined(_WIN32)$/#if !defined(_WIN32) \\&\\& !defined(__wasm__)/' gloop/base/sysinfo.cc",
     ],
@@ -91,19 +91,19 @@ git_override(
 
 git_override(
     module_name = "subako_nlp",
-    commit = "245df059b2991f33c9ed764e975afdad8c87201e",
+    commit = "56c1f956ba336cbff24255c93a65836b8e9fe93d",
     remote = "https://github.com/google/subako-nlp.git",
 )
 
 git_override(
     module_name = "mecari",
-    commit = "02f64fcf96520bde95381440ac887ba54f462e14",
+    commit = "1aebd413468ff575c4e0893801dabdad748f5548",
     remote = "https://github.com/google/mecari.git",
 )
 
 git_override(
     module_name = "tcmalloc",
-    commit = "3c1e19ea659fb517e82f6e45c92f33b96adc2b56",
+    commit = "5cdc16a61ceb97d4e06a4fa6f8957f8aca353684",
     patch_cmds = [
         "sed -i 's/^#ifndef __linux__$/#if !defined(__linux__) \\&\\& !defined(__EMSCRIPTEN__)/' tcmalloc/internal/config.h",
         "sed -i '/\"\\/\\/tcmalloc:llvm\": TCMALLOC_LLVM_FLAGS,/a\\    \"@platforms//os:emscripten\": TCMALLOC_LLVM_FLAGS,' tcmalloc/copts.bzl",
