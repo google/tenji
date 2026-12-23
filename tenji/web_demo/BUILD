@@ -13,7 +13,6 @@
 # limitations under the License.
 
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
-load("@mecari//mecari/bazel:icu_wasm_data.bzl", "build_icu_wasm_data")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
@@ -104,45 +103,22 @@ cc_test(
     ],
 )
 
-build_icu_wasm_data(
-    name = "tenji_icu_wasm_data",
-    out = "tenji_icu_wasm_data.h",
-    icu_deps = ["@icu//icu4c/source/common:platform"],
-)
-
-cc_library(
-    name = "wasm_icu_init",
-    srcs = [
-        "wasm_icu_init.cc",
-        ":tenji_icu_wasm_data.h",
-    ],
-    hdrs = ["wasm_icu_init.h"],
-    copts = [
-        "-DTENJI_EMBED_WASM_ICU_DATA=1",
-    ],
-    deps = [
-        ":tenji_web_demo_core",
-        "@abseil-cpp//absl/status",
-        "@abseil-cpp//absl/status:statusor",
-        "@abseil-cpp//absl/strings:string_view",
-        "@icu//icu4c/source/common:platform",
-    ],
-)
-
 cc_test(
     name = "icu_wasm_data_slice_test",
     srcs = ["icu_wasm_data_slice_test.cc"],
     copts = [
-        "-DTENJI_EMBED_WASM_ICU_DATA=1",
+        "-DMECARI_EMBED_WASM_ICU_DATA=1",
     ],
+    data = ["@icu//icu4c/source/common:full_icu_dat"],
+    env = {"FULL_ICU_DAT": "$(rootpath @icu//icu4c/source/common:full_icu_dat)"},
     deps = [
         ":tenji_web_demo_core",
-        ":wasm_icu_init",
         "//tenji:japanese_to_tenji",
         "//tenji/testing:tenji_test_main",
         "@abseil-cpp//absl/status:status_matchers",
         "@icu//icu4c/source/common:platform",
         "@mecari//mecari/foreign_script:japanese_transliterator",
+        "@mecari//mecari/web_demo:wasm_icu_init",
     ],
 )
 
@@ -157,7 +133,7 @@ cc_binary(
         "-sMODULARIZE=1",
         "-sEXPORT_NAME=loadTenjiWasm",
         "-sEMBIND_STD_STRING_IS_UTF8=1",
-        "-sINITIAL_MEMORY=67108864",
+        "-sINITIAL_MEMORY=16777216",
         "-sALLOW_MEMORY_GROWTH=1",
         "-sEXPORTED_RUNTIME_METHODS=HEAPU8",
     ],
@@ -168,11 +144,11 @@ cc_binary(
     ],
     deps = [
         ":tenji_web_demo_core",
-        ":wasm_icu_init",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings:string_view",
         "@icu//icu4c/source/common:platform",
+        "@mecari//mecari/web_demo:wasm_icu_init",
     ],
 )
 

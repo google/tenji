@@ -69,24 +69,20 @@ declare interface WasmTextConversionResult extends EmbindHandle {
   readonly supportedPrefixBytes: number;
 }
 
-declare interface WasmStreamingXzDecompressor extends EmbindHandle {
-  feedChunkPtr(ptr: number, len: number): WasmStatus;
+declare interface WasmAlignedByteBuffer extends EmbindHandle {
+  reserve(minCapacity: number): boolean;
+  appendChunkPtr(ptr: number, len: number): boolean;
+  size(): number;
 }
 
-declare interface WasmStreamingXzDecompressorConstructor {
-  new (): WasmStreamingXzDecompressor;
+declare interface WasmAlignedByteBufferConstructor {
+  new (): WasmAlignedByteBuffer;
 }
 
 declare interface WasmTenjiEngine extends EmbindHandle {
-  loadMecariModelFromDecompressor(
-    decompressor: WasmStreamingXzDecompressor,
-  ): WasmStatus;
-  loadMecariModelBytesPtr(ptr: number, len: number): WasmStatus;
-  loadWhitespaceModelFromDecompressor(
-    decompressor: WasmStreamingXzDecompressor,
-  ): WasmStatus;
-  loadWhitespaceModelBytesPtr(ptr: number, len: number): WasmStatus;
-  loadPronAlignerBytesPtr(ptr: number, len: number): WasmStatus;
+  loadMecariModelFromBuffer(buffer: WasmAlignedByteBuffer): WasmStatus;
+  loadWhitespaceModelFromBuffer(buffer: WasmAlignedByteBuffer): WasmStatus;
+  loadPronAlignerFromBuffer(buffer: WasmAlignedByteBuffer): WasmStatus;
   hasMecariModel(): boolean;
   hasWhitespaceModel(): boolean;
   hasPronAligner(): boolean;
@@ -109,16 +105,18 @@ declare interface TenjiWasmModule {
   HEAPU8: Uint8Array;
   AllocBuffer(size: number): number;
   FreeBuffer(ptr: number): void;
-  StreamingXzDecompressor: WasmStreamingXzDecompressorConstructor;
+  AlignedByteBuffer: WasmAlignedByteBufferConstructor;
   TenjiWebDemoEngine: WasmTenjiEngineConstructor;
 }
 
 declare function loadTenjiWasm(options?: object): Promise<TenjiWasmModule>;
 
-const MECARI_TENJI_FILENAME = 'mecari_tenji.bin.xz';
+const MECARI_TENJI_FILENAME = 'mecari_tenji.bin';
 const WHITESPACE_MODEL_FILENAME = 'ja_tenji_whitespace.bin';
 const PRON_ALIGNER_FILENAME = 'mecari_pron_aligner.bin';
-const MODEL_CACHE_NAME = 'tenji-models-v1';
+const MODELS_VERSION_FILENAME = 'version.json';
+const MODEL_CACHE_PREFIX = 'tenji-models-';
+const MODEL_CACHE_NAME = `${MODEL_CACHE_PREFIX}v2`;
 const HEAD_TIMEOUT_MS = 3000;
 const CACHED_GET_TIMEOUT_MS = 5000;
 const HEAD_CACHE_TTL_MS = 30_000;
@@ -163,12 +161,35 @@ function resolveModelAssetUrl(filename: string): string {
   return new URL(`models/${filename}`, window.location.href).href;
 }
 
+let modelCacheCleanupStarted = false;
+
 async function openModelCache(): Promise<Cache | null> {
   if (typeof window === 'undefined' || !('caches' in window)) {
     return null;
   }
   try {
-    return await window.caches.open(MODEL_CACHE_NAME);
+    const cacheStorage = window.caches;
+    if (!cacheStorage) {
+      return null;
+    }
+    if (!modelCacheCleanupStarted) {
+      modelCacheCleanupStarted = true;
+      void cacheStorage
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter(
+                (key) =>
+                  key.startsWith(MODEL_CACHE_PREFIX) &&
+                  key !== MODEL_CACHE_NAME,
+              )
+              .map((key) => cacheStorage.delete(key)),
+          ),
+        )
+        .catch(() => {});
+    }
+    return await cacheStorage.open(MODEL_CACHE_NAME);
   } catch {
     return null;
   }
@@ -494,6 +515,49 @@ async function openAssetResponse(
   return {response, fromCache: false, cacheDone};
 }
 
+function readJsonStringField(
+  obj: Record<string, unknown>,
+  key: string,
+): string {
+  const val = obj[key];
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+async function fetchModelsVersionLabel(): Promise<string | null> {
+  try {
+    const {response, cacheDone} = await openAssetResponse(
+      MODELS_VERSION_FILENAME,
+      {optional: true},
+    );
+    const parsed: unknown = await response.json();
+    await cacheDone;
+    if (typeof parsed !== 'object' || parsed === null) {
+      return null;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const single = readJsonStringField(obj, 'version');
+    if (single.length > 0) {
+      return single;
+    }
+    const mecariVer = readJsonStringField(obj, 'mecari');
+    const tenjiVer = readJsonStringField(obj, 'tenji');
+    if (mecariVer.length > 0 && tenjiVer.length > 0) {
+      return mecariVer === tenjiVer
+        ? mecariVer
+        : `mecari ${mecariVer} · tenji ${tenjiVer}`;
+    }
+    if (mecariVer.length > 0) {
+      return mecariVer;
+    }
+    if (tenjiVer.length > 0) {
+      return tenjiVer;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function registerServiceWorker(): void {
   if (!window.isSecureContext || !('serviceWorker' in navigator)) {
     return;
@@ -538,22 +602,84 @@ function setupTooltipAnchor(anchor: HTMLElement): void {
   });
 }
 
-function withWasmBytes<T>(
+const CHUNK_SCRATCH_BYTES = 256 * 1024;
+const MAX_RESERVE_HINT_BYTES = 128 * 1024 * 1024;
+
+function parseReserveHintBytes(response: Response): number {
+  const contentLengthHeader = response.headers.get('Content-Length');
+  if (contentLengthHeader === null || contentLengthHeader.trim() === '') {
+    return 0;
+  }
+  const parsed = Number(contentLengthHeader);
+  if (
+    !Number.isInteger(parsed) ||
+    parsed <= 0 ||
+    parsed > MAX_RESERVE_HINT_BYTES
+  ) {
+    return 0;
+  }
+  return parsed;
+}
+
+async function readResponseToAlignedBuffer(
   wasmModule: TenjiWasmModule,
-  bytes: Uint8Array,
-  fn: (ptr: number, len: number) => T,
-): T {
-  const ptr = wasmModule.AllocBuffer(bytes.byteLength);
-  if (!ptr) {
+  response: Response,
+  label: string,
+  progress: ProgressPresenter,
+  fromCache = false,
+  signal?: AbortSignal,
+): Promise<WasmAlignedByteBuffer> {
+  if (signal?.aborted) {
+    await response.body?.cancel().catch(() => {});
+    throw createAbortError();
+  }
+  const scratchPtr = wasmModule.AllocBuffer(CHUNK_SCRATCH_BYTES);
+  if (!scratchPtr) {
+    await response.body?.cancel().catch(() => {});
     throw new Error(
-      `Out of WebAssembly memory allocating ${bytes.byteLength} bytes.`,
+      `Out of WebAssembly memory allocating ${CHUNK_SCRATCH_BYTES} bytes.`,
     );
   }
+  let buffer: WasmAlignedByteBuffer | null = null;
+  let keepBuffer = false;
+  let bodyConsumed = false;
   try {
-    wasmModule.HEAPU8.set(bytes, ptr);
-    return fn(ptr, bytes.byteLength);
+    buffer = new wasmModule.AlignedByteBuffer();
+    const activeBuffer = buffer;
+    const hint = parseReserveHintBytes(response);
+    if (hint > 0) {
+      activeBuffer.reserve(hint);
+    }
+    bodyConsumed = true;
+    await readResponseWithProgress(
+      response,
+      label,
+      progress,
+      (chunk) => {
+        for (let off = 0; off < chunk.byteLength; off += CHUNK_SCRATCH_BYTES) {
+          const end = Math.min(off + CHUNK_SCRATCH_BYTES, chunk.byteLength);
+          const slice = chunk.subarray(off, end);
+          wasmModule.HEAPU8.set(slice, scratchPtr);
+          if (!activeBuffer.appendChunkPtr(scratchPtr, slice.byteLength)) {
+            throw new Error(
+              `Out of WebAssembly memory while loading ${label}.`,
+            );
+          }
+        }
+      },
+      fromCache,
+      signal,
+    );
+    keepBuffer = true;
+    return activeBuffer;
   } finally {
-    wasmModule.FreeBuffer(ptr);
+    wasmModule.FreeBuffer(scratchPtr);
+    if (!keepBuffer && buffer !== null) {
+      buffer.delete();
+    }
+    if (!bodyConsumed) {
+      await response.body?.cancel().catch(() => {});
+    }
   }
 }
 
@@ -665,35 +791,6 @@ async function readResponseWithProgress(
   } finally {
     signal?.removeEventListener('abort', onAbort);
   }
-}
-
-async function readResponseBytesWithProgress(
-  response: Response,
-  label: string,
-  progress: ProgressPresenter,
-  fromCache = false,
-  signal?: AbortSignal,
-): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = [];
-  let totalLen = 0;
-  await readResponseWithProgress(
-    response,
-    label,
-    progress,
-    (chunk) => {
-      chunks.push(chunk);
-      totalLen += chunk.byteLength;
-    },
-    fromCache,
-    signal,
-  );
-  const merged = new Uint8Array(totalLen);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return merged;
 }
 
 function createNormalizationTableElements(
@@ -1037,8 +1134,13 @@ window.addEventListener('DOMContentLoaded', async () => {
   );
   const loadingStatusDot = requireElement('#loading-status-dot', HTMLElement);
   const loadingStatusText = requireElement('#loading-status-text', HTMLElement);
+  const modelsVersionBadge = requireElement(
+    '#models-version-badge',
+    HTMLElement,
+  );
   const activeModeBadge = requireElement('#active-mode-badge', HTMLElement);
   const errorBanner = requireElement('#error-banner', HTMLElement);
+  let modelsVersionLabel: string | null = null;
 
   const outputSection = requireElement('#output-section', HTMLElement);
   const outputToolbar = requireElement('#output-toolbar', HTMLElement);
@@ -1311,11 +1413,21 @@ window.addEventListener('DOMContentLoaded', async () => {
     errorBanner.classList.add('tenji-hidden');
   };
 
+  const updateModelsVersionBadge = (mode: DemoMode): void => {
+    const visible = mode === 'ja_to_tenji' && modelsVersionLabel !== null;
+    modelsVersionBadge.textContent = visible ? modelsVersionLabel : '';
+    modelsVersionBadge.title = visible
+      ? `Models version: ${modelsVersionLabel}`
+      : '';
+    modelsVersionBadge.classList.toggle('tenji-hidden', !visible);
+  };
+
   const updateModeChrome = (mode: DemoMode): void => {
     const spec = getModeSpec(mode);
     inputLabel.textContent = spec.inputLabel;
     inputTextArea.placeholder = spec.placeholder;
     activeModeBadge.textContent = spec.badge;
+    updateModelsVersionBadge(mode);
     sourceAlignLabel.textContent = spec.alignedSourceLabel;
     outputCardTitle.textContent =
       mode === 'tenji_to_kana' ? 'Hiragana Output' : 'Tenji Output';
@@ -1476,12 +1588,14 @@ window.addEventListener('DOMContentLoaded', async () => {
     const scopedProgress = createJapaneseModelProgress(signal);
     let loadPromise: Promise<void> | null = null;
     loadPromise = (async () => {
+      let buffer: WasmAlignedByteBuffer | null = null;
       try {
         const {response, fromCache, cacheDone} = await openAssetResponse(
           PRON_ALIGNER_FILENAME,
           {optional: true, signal},
         );
-        const bytes = await readResponseBytesWithProgress(
+        buffer = await readResponseToAlignedBuffer(
+          mod,
           response,
           PRON_ALIGNER_FILENAME,
           scopedProgress,
@@ -1495,12 +1609,10 @@ window.addEventListener('DOMContentLoaded', async () => {
         if (signal.aborted) {
           return;
         }
-        withWasmBytes(mod, bytes, (ptr, len) => {
-          checkWasmStatus(
-            eng.loadPronAlignerBytesPtr(ptr, len),
-            `Loading ${PRON_ALIGNER_FILENAME}`,
-          );
-        });
+        checkWasmStatus(
+          eng.loadPronAlignerFromBuffer(buffer),
+          `Loading ${PRON_ALIGNER_FILENAME}`,
+        );
       } catch (err: unknown) {
         if (signal.aborted || isAbortError(err)) {
           return;
@@ -1519,6 +1631,9 @@ window.addEventListener('DOMContentLoaded', async () => {
             : Date.now() + NETWORK_BACKOFF_MS;
         }
       } finally {
+        if (buffer !== null) {
+          buffer.delete();
+        }
         if (pronAlignerPromise === loadPromise) {
           pronAlignerPromise = null;
         }
@@ -1543,12 +1658,14 @@ window.addEventListener('DOMContentLoaded', async () => {
     scopedProgress.show(`Loading ${WHITESPACE_MODEL_FILENAME}…`, null);
     let loadPromise: Promise<void> | null = null;
     loadPromise = (async () => {
+      let buffer: WasmAlignedByteBuffer | null = null;
       try {
         const {response, fromCache, cacheDone} = await openAssetResponse(
           WHITESPACE_MODEL_FILENAME,
           {signal},
         );
-        const bytes = await readResponseBytesWithProgress(
+        buffer = await readResponseToAlignedBuffer(
+          mod,
           response,
           WHITESPACE_MODEL_FILENAME,
           scopedProgress,
@@ -1562,13 +1679,14 @@ window.addEventListener('DOMContentLoaded', async () => {
         if (signal.aborted) {
           throw createAbortError();
         }
-        withWasmBytes(mod, bytes, (ptr, len) => {
-          checkWasmStatus(
-            eng.loadWhitespaceModelBytesPtr(ptr, len),
-            `Loading ${WHITESPACE_MODEL_FILENAME}`,
-          );
-        });
+        checkWasmStatus(
+          eng.loadWhitespaceModelFromBuffer(buffer),
+          `Loading ${WHITESPACE_MODEL_FILENAME}`,
+        );
       } finally {
+        if (buffer !== null) {
+          buffer.delete();
+        }
         if (whitespaceModelPromise === loadPromise) {
           whitespaceModelPromise = null;
         }
@@ -1593,7 +1711,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     scopedProgress.show(`Loading ${MECARI_TENJI_FILENAME}…`, null);
     let loadPromise: Promise<void> | null = null;
     loadPromise = (async () => {
-      let decompressor: WasmStreamingXzDecompressor | null = null;
+      let buffer: WasmAlignedByteBuffer | null = null;
       try {
         const {response, fromCache, cacheDone} = await openAssetResponse(
           MECARI_TENJI_FILENAME,
@@ -1603,20 +1721,11 @@ window.addEventListener('DOMContentLoaded', async () => {
           await response.body?.cancel().catch(() => {});
           throw createAbortError();
         }
-        decompressor = new mod.StreamingXzDecompressor();
-        const activeDec = decompressor;
-        await readResponseWithProgress(
+        buffer = await readResponseToAlignedBuffer(
+          mod,
           response,
           MECARI_TENJI_FILENAME,
           scopedProgress,
-          (chunk) => {
-            withWasmBytes(mod, chunk, (ptr, len) => {
-              checkWasmStatus(
-                activeDec.feedChunkPtr(ptr, len),
-                `Decompressing ${MECARI_TENJI_FILENAME}`,
-              );
-            });
-          },
           fromCache,
           signal,
         );
@@ -1650,15 +1759,15 @@ window.addEventListener('DOMContentLoaded', async () => {
           throw createAbortError();
         }
         checkWasmStatus(
-          eng.loadMecariModelFromDecompressor(activeDec),
+          eng.loadMecariModelFromBuffer(buffer),
           `Initializing ${MECARI_TENJI_FILENAME}`,
         );
       } finally {
         if (mecariModelPromise === loadPromise) {
           mecariModelPromise = null;
         }
-        if (decompressor !== null) {
-          decompressor.delete();
+        if (buffer !== null) {
+          buffer.delete();
         }
       }
     })();
@@ -2079,6 +2188,12 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   try {
     progress.show('Loading Tenji WebAssembly runtime…', null);
+    void fetchModelsVersionLabel().then((version) => {
+      if (version !== null) {
+        modelsVersionLabel = version;
+        updateModelsVersionBadge(inputState.activeMode);
+      }
+    });
     const [loadedWasm, jaProbeResult] = await Promise.all([
       loadTenjiWasm(),
       probeJapaneseModelsAvailable(),
@@ -2129,6 +2244,14 @@ window.addEventListener('DOMContentLoaded', async () => {
       pronAlignerEpoch++;
       pronAlignerRetryAfterMs = 0;
       refreshModelAvailability(true);
+      if (modelsVersionLabel === null || !engine?.isJapaneseToTenjiReady()) {
+        void fetchModelsVersionLabel().then((version) => {
+          if (version !== null) {
+            modelsVersionLabel = version;
+            updateModelsVersionBadge(inputState.activeMode);
+          }
+        });
+      }
     });
     window.addEventListener('offline', () => {
       refreshModelAvailability(false);

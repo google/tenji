@@ -11,7 +11,7 @@ library — compiled with Emscripten and bundled with TypeScript +
     (`?mode=ja_to_tenji|kana_to_tenji|tenji_to_kana`):
     -   **Japanese → Tenji** (**default**) — end-to-end Japanese text to Unicode
         Braille conversion using the Tenji variant of
-        [Mecari](https://github.com/google/mecari) (`mecari_tenji.bin.xz`), the
+        [Mecari](https://github.com/google/mecari) (`mecari_tenji.bin`), the
         MaxEnt Tenji whitespace insertion model (`ja_tenji_whitespace.bin`), and
         optional fine-grained kanji-to-reading alignment
         (`mecari_pron_aligner.bin`).
@@ -74,7 +74,7 @@ of copying them.
 ### Model Files
 
 `Kana → Tenji` and `Tenji → Hiragana` use embedded lookup tables and work
-without external model files. `Japanese → Tenji` loads `mecari_tenji.bin.xz`,
+without external model files. `Japanese → Tenji` loads `mecari_tenji.bin`,
 `ja_tenji_whitespace.bin`, and optional `mecari_pron_aligner.bin` from
 same-origin `./models/` (or from `?models_base_url=...` when specified in the
 URL). On GitHub Pages, `./models/` is populated automatically during deployment
@@ -83,7 +83,7 @@ from the latest [Tenji](https://github.com/google/tenji/releases) and
 
 When running locally, download `ja_tenji_whitespace.bin` from the latest
 [Tenji Release](https://github.com/google/tenji/releases) and
-`mecari_tenji.bin.xz` + `mecari_pron_aligner.bin` from the latest
+`mecari_tenji.bin` + `mecari_pron_aligner.bin` from the latest
 [Mecari Release](https://github.com/google/mecari/releases) into a directory and
 pass `--models_dir /path/to/dir` to `./tenji/web_demo/run.sh` (or
 `./tenji/web_demo/build_and_copy_to.sh`).

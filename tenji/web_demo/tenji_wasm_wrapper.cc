@@ -22,14 +22,15 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
+#include "mecari/web_demo/wasm_icu_init.h"
 #include "tenji/web_demo/tenji_web_demo_core.h"
-#include "tenji/web_demo/wasm_icu_init.h"
 #include "unicode/edits.h"
 #include "unicode/utypes.h"
 
 namespace {
 
-using ::tenji::web_demo::EnsureIcuDataInitialized;
+using ::mecari::web_demo::EnsureIcuDataInitialized;
+using ::tenji::web_demo::AlignedByteBuffer;
 using ::tenji::web_demo::StreamingXzDecompressor;
 using ::tenji::web_demo::TenjiWebDemoEngine;
 using ::tenji::web_demo::WebDemoJapaneseToTenjiResult;
@@ -129,6 +130,18 @@ EMSCRIPTEN_BINDINGS(TenjiWebDemo) {
             return static_cast<uint32_t>(res.supported_prefix_bytes);
           });
 
+  emscripten::class_<AlignedByteBuffer>("AlignedByteBuffer")
+      .constructor<>()
+      .function("reserve", &AlignedByteBuffer::Reserve)
+      .function(
+          "appendChunkPtr",
+          +[](AlignedByteBuffer& buf, uintptr_t ptr, size_t len) -> bool {
+            return buf.Append(
+                reinterpret_cast<const uint8_t*>(ptr), len,
+                StreamingXzDecompressor::kDefaultMaxDecompressedBytes);
+          })
+      .function("size", &AlignedByteBuffer::size);
+
   emscripten::class_<StreamingXzDecompressor>("StreamingXzDecompressor")
       .constructor<>()
       .function(
@@ -151,6 +164,15 @@ EMSCRIPTEN_BINDINGS(TenjiWebDemo) {
             return engine.LoadMecariModelFromDecompressor(dec);
           })
       .function(
+          "loadMecariModelFromBuffer",
+          +[](TenjiWebDemoEngine& engine,
+              AlignedByteBuffer& buf) -> absl::Status {
+            if (absl::Status s = EnsureIcuDataInitialized(); !s.ok()) {
+              return s;
+            }
+            return engine.LoadMecariModelFromBuffer(buf);
+          })
+      .function(
           "loadMecariModelBytesPtr",
           +[](TenjiWebDemoEngine& engine, uintptr_t ptr,
               size_t len) -> absl::Status {
@@ -170,6 +192,15 @@ EMSCRIPTEN_BINDINGS(TenjiWebDemo) {
             return engine.LoadWhitespaceModelFromDecompressor(dec);
           })
       .function(
+          "loadWhitespaceModelFromBuffer",
+          +[](TenjiWebDemoEngine& engine,
+              AlignedByteBuffer& buf) -> absl::Status {
+            if (absl::Status s = EnsureIcuDataInitialized(); !s.ok()) {
+              return s;
+            }
+            return engine.LoadWhitespaceModelFromBuffer(buf);
+          })
+      .function(
           "loadWhitespaceModelBytesPtr",
           +[](TenjiWebDemoEngine& engine, uintptr_t ptr,
               size_t len) -> absl::Status {
@@ -178,6 +209,15 @@ EMSCRIPTEN_BINDINGS(TenjiWebDemo) {
             }
             return engine.LoadWhitespaceModelBytes(
                 absl::string_view(reinterpret_cast<const char*>(ptr), len));
+          })
+      .function(
+          "loadPronAlignerFromBuffer",
+          +[](TenjiWebDemoEngine& engine,
+              AlignedByteBuffer& buf) -> absl::Status {
+            if (absl::Status s = EnsureIcuDataInitialized(); !s.ok()) {
+              return s;
+            }
+            return engine.LoadPronAlignerFromBuffer(buf);
           })
       .function(
           "loadPronAlignerBytesPtr",

@@ -54,7 +54,7 @@ Using `JapaneseToTenjiConverter` requires ~18 MiB of uncompressed model files:
     [Tenji Releases](https://github.com/google/tenji/releases)) — whitespace
     insertion model. See
     [tenji/whitespace/README.md](tenji/whitespace/README.md).
-2.  `mecari_tenji.bin` (~15 MiB, distributed as `mecari_tenji.bin.xz` in
+2.  `mecari_tenji.bin` (~15 MiB, in
     [Mecari Releases](https://github.com/google/mecari/releases)) — Tenji
     variant of the Mecari pronunciation model.
 3.  `mecari_pron_aligner.bin` (~500 KiB, in
@@ -204,9 +204,10 @@ automatically:
 bazel run --config=opt //tenji/whitespace:train_and_eval_main -- ...
 ```
 
-If you invoke a binary under `bazel-bin/` directly outside Bazel, ICU's runfiles
-lookup crashes with a segmentation fault unless `RUNFILES_DIR` is set to the
-binary's `.runfiles` directory:
+If you invoke a binary under `bazel-bin/` directly outside Bazel, set
+`RUNFILES_DIR` to the binary's `.runfiles` directory (or set `ICU_DATA` to the
+directory containing `icudt*.dat`) so ICU can load its stripped data file for
+foreign-script transliteration:
 
 ```bash
 RUNFILES_DIR=$PWD/bazel-bin/tenji/whitespace/train_and_eval_main.runfiles \

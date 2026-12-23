@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -28,6 +29,56 @@
 #include "unicode/edits.h"
 
 namespace tenji::web_demo {
+
+// Owns a 16-byte aligned byte buffer backed by malloc/realloc so FlatBuffers
+// fields marked with `(force_align: 8)` or `(force_align: 16)` (such as
+// `PronAlignerDataFbs.fingerprints`, `MaxEntClassifierData.keys_index`, and
+// `FeatureLookupCache.entries`) remain properly aligned on both 64-bit native
+// and 32-bit WebAssembly targets without requiring a second full copy after
+// streaming decompression.
+class AlignedByteBuffer {
+ public:
+  static constexpr size_t kAlignment = 16;
+
+  AlignedByteBuffer() = default;
+  ~AlignedByteBuffer();
+
+  AlignedByteBuffer(const AlignedByteBuffer&) = delete;
+  AlignedByteBuffer& operator=(const AlignedByteBuffer&) = delete;
+
+  AlignedByteBuffer(AlignedByteBuffer&& other) noexcept
+      : raw_(std::exchange(other.raw_, nullptr)),
+        offset_(std::exchange(other.offset_, 0)),
+        size_(std::exchange(other.size_, 0)),
+        capacity_(std::exchange(other.capacity_, 0)) {}
+
+  AlignedByteBuffer& operator=(AlignedByteBuffer&& other) noexcept;
+
+  static absl::StatusOr<AlignedByteBuffer> CopyFrom(absl::string_view bytes);
+
+  bool Reserve(size_t min_capacity);
+  bool Append(const uint8_t* bytes, size_t len, size_t max_capacity);
+  void ShrinkToFit();
+  void Reset();
+
+  const uint8_t* data() const {
+    return raw_ != nullptr ? raw_ + offset_ : nullptr;
+  }
+  size_t size() const { return size_; }
+  size_t capacity() const { return capacity_; }
+  bool empty() const { return size_ == 0; }
+  absl::string_view as_string_view() const {
+    return absl::string_view(reinterpret_cast<const char*>(data()), size_);
+  }
+
+ private:
+  bool ReallocTo(size_t new_capacity);
+
+  uint8_t* raw_ = nullptr;
+  size_t offset_ = 0;
+  size_t size_ = 0;
+  size_t capacity_ = 0;
+};
 
 // Incremental XZ stream decoder with explicit memory and output size caps.
 class StreamingXzDecompressor {
@@ -46,8 +97,9 @@ class StreamingXzDecompressor {
   // Feeds a compressed input chunk into the XZ decoder.
   absl::Status FeedChunk(absl::string_view chunk);
 
-  // Finalizes the XZ stream and returns the decompressed buffer.
-  absl::StatusOr<std::unique_ptr<std::string>> Finish();
+  // Finalizes the XZ stream and returns the 16-byte-aligned decompressed
+  // buffer.
+  absl::StatusOr<AlignedByteBuffer> Finish();
 
   size_t compressed_bytes_fed() const { return compressed_bytes_fed_; }
 
@@ -62,7 +114,7 @@ class StreamingXzDecompressor {
   bool finished_ = false;
   absl::Status sticky_error_;
   size_t compressed_bytes_fed_ = 0;
-  std::unique_ptr<std::string> output_;
+  AlignedByteBuffer output_;
   std::vector<uint8_t> scratch_out_;
 };
 
@@ -91,7 +143,7 @@ struct WebDemoTextConversionResult {
 };
 
 // Stateful engine for the Tenji WebAssembly demo.
-// Holds 8-byte-aligned FlatBuffer backing buffers for `mecari_tenji`,
+// Holds 16-byte-aligned FlatBuffer backing buffers for `mecari_tenji`,
 // `ja_tenji_whitespace`, and optional `mecari_pron_aligner` models, while also
 // exposing static rule-based `ConvertKanaToTenji` and `ConvertTenjiToHiragana`
 // conversions that require zero external model files.
@@ -107,6 +159,10 @@ class TenjiWebDemoEngine {
   absl::Status LoadMecariModelFromDecompressor(
       StreamingXzDecompressor& decompressor);
 
+  // Moves uncompressed `mecari_tenji.bin` FlatBuffer bytes from `buffer`
+  // directly into the engine without copying.
+  absl::Status LoadMecariModelFromBuffer(AlignedByteBuffer& buffer);
+
   // Loads `mecari_tenji` from either XZ-compressed (`.bin.xz`) or uncompressed
   // (`.bin`) FlatBuffer bytes.
   absl::Status LoadMecariModelBytes(absl::string_view bytes);
@@ -115,9 +171,17 @@ class TenjiWebDemoEngine {
   absl::Status LoadWhitespaceModelFromDecompressor(
       StreamingXzDecompressor& decompressor);
 
+  // Moves uncompressed `ja_tenji_whitespace.bin` FlatBuffer bytes from `buffer`
+  // directly into the engine without copying.
+  absl::Status LoadWhitespaceModelFromBuffer(AlignedByteBuffer& buffer);
+
   // Loads `ja_tenji_whitespace` from either XZ-compressed (`.bin.xz`) or
   // uncompressed (`.bin`) FlatBuffer bytes.
   absl::Status LoadWhitespaceModelBytes(absl::string_view bytes);
+
+  // Moves uncompressed `mecari_pron_aligner.bin` FlatBuffer bytes from `buffer`
+  // directly into the engine without copying.
+  absl::Status LoadPronAlignerFromBuffer(AlignedByteBuffer& buffer);
 
   // Loads `mecari_pron_aligner` from either XZ-compressed (`.bin.xz`) or
   // uncompressed (`.bin`) FlatBuffer bytes.
@@ -153,9 +217,10 @@ class TenjiWebDemoEngine {
   struct WhitespaceModelHolder;
   struct PronAlignerHolder;
 
-  absl::Status LoadUncompressedMecariModelBytes(absl::string_view bytes);
-  absl::Status LoadUncompressedWhitespaceModelBytes(absl::string_view bytes);
-  absl::Status LoadUncompressedPronAlignerBytes(absl::string_view bytes);
+  absl::Status LoadUncompressedMecariModelBuffer(AlignedByteBuffer aligned_buf);
+  absl::Status LoadUncompressedWhitespaceModelBuffer(
+      AlignedByteBuffer aligned_buf);
+  absl::Status LoadUncompressedPronAlignerBuffer(AlignedByteBuffer aligned_buf);
 
   std::unique_ptr<MecariModelHolder> mecari_model_;
   std::unique_ptr<WhitespaceModelHolder> whitespace_model_;

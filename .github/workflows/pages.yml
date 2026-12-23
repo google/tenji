@@ -96,30 +96,60 @@ jobs:
         run: |
           touch _site/.nojekyll
           mkdir -p _site/models
-          if gh release view --repo "${REPO}" --json assets --jq '.assets[].name' 2>/dev/null | grep -q '^ja_tenji_whitespace\.bin'; then
-            gh release download --repo "${REPO}" \
-              --pattern 'ja_tenji_whitespace.bin*' \
-              --dir _site/models \
-              --clobber
+          has_asset() {
+            local release_json="$1"
+            local name="$2"
+            printf '%s' "${release_json}" | jq -e --arg n "${name}" 'any(.assets[]?; .name == $n)' >/dev/null
+          }
+          download_model() {
+            local repo="$1"
+            local tag="$2"
+            local release_json="$3"
+            local name="$4"
+            if has_asset "${release_json}" "${name}"; then
+              gh release download "${tag}" --repo "${repo}" --pattern "${name}" --dir _site/models --clobber
+            else
+              gh release download "${tag}" --repo "${repo}" --pattern "${name}.xz" --dir _site/models --clobber
+              xz -d -f "_site/models/${name}.xz"
+            fi
+          }
+
+          tenji_tag=""
+          tenji_json="$(gh release view --repo "${REPO}" --json tagName,assets 2>/dev/null || true)"
+          if [ -n "${tenji_json}" ]; then
+            tenji_candidate_tag="$(printf '%s' "${tenji_json}" | jq -r '.tagName // empty')"
+            if [ -n "${tenji_candidate_tag}" ] && { has_asset "${tenji_json}" "ja_tenji_whitespace.bin" || has_asset "${tenji_json}" "ja_tenji_whitespace.bin.xz"; }; then
+              download_model "${REPO}" "${tenji_candidate_tag}" "${tenji_json}" "ja_tenji_whitespace.bin"
+              tenji_tag="${tenji_candidate_tag}"
+            else
+              echo "No ja_tenji_whitespace.bin(.xz) asset found in latest ${REPO} release; skipping."
+            fi
           else
-            echo "No ja_tenji_whitespace.bin asset found in latest ${REPO} release; skipping."
+            echo "No release found for ${REPO}; skipping."
           fi
-          mecari_assets="$(gh release view --repo "${MECARI_REPO}" --json assets --jq '.assets[].name' 2>/dev/null || true)"
-          if printf '%s\n' "${mecari_assets}" | grep -q '^mecari_tenji\.bin'; then
-            gh release download --repo "${MECARI_REPO}" \
-              --pattern 'mecari_tenji.bin*' \
-              --dir _site/models \
-              --clobber
+
+          mecari_tag=""
+          mecari_json="$(gh release view --repo "${MECARI_REPO}" --json tagName,assets 2>/dev/null || true)"
+          if [ -n "${mecari_json}" ]; then
+            mecari_candidate_tag="$(printf '%s' "${mecari_json}" | jq -r '.tagName // empty')"
+            if [ -n "${mecari_candidate_tag}" ] && { has_asset "${mecari_json}" "mecari_tenji.bin" || has_asset "${mecari_json}" "mecari_tenji.bin.xz"; }; then
+              download_model "${MECARI_REPO}" "${mecari_candidate_tag}" "${mecari_json}" "mecari_tenji.bin"
+              mecari_tag="${mecari_candidate_tag}"
+            else
+              echo "No mecari_tenji.bin(.xz) asset found in latest ${MECARI_REPO} release; skipping."
+            fi
+            if [ -n "${mecari_candidate_tag}" ] && { has_asset "${mecari_json}" "mecari_pron_aligner.bin" || has_asset "${mecari_json}" "mecari_pron_aligner.bin.xz"; }; then
+              download_model "${MECARI_REPO}" "${mecari_candidate_tag}" "${mecari_json}" "mecari_pron_aligner.bin"
+            else
+              echo "No mecari_pron_aligner.bin(.xz) asset found in latest ${MECARI_REPO} release; skipping."
+            fi
           else
-            echo "No mecari_tenji.bin* asset found in latest ${MECARI_REPO} release; skipping."
+            echo "No release found for ${MECARI_REPO}; skipping."
           fi
-          if printf '%s\n' "${mecari_assets}" | grep -q '^mecari_pron_aligner\.bin'; then
-            gh release download --repo "${MECARI_REPO}" \
-              --pattern 'mecari_pron_aligner.bin*' \
-              --dir _site/models \
-              --clobber
-          else
-            echo "No mecari_pron_aligner.bin* asset found in latest ${MECARI_REPO} release; skipping."
+
+          if [ -n "${tenji_tag}" ] || [ -n "${mecari_tag}" ]; then
+            jq -n --arg tenji "${tenji_tag}" --arg mecari "${mecari_tag}" \
+              '{tenji: $tenji, mecari: $mecari}' > _site/models/version.json
           fi
 
       - name: Configure Pages
