@@ -103,6 +103,7 @@ EMSCRIPTEN_BINDINGS(TenjiWebDemo) {
 
   emscripten::class_<WebDemoJapaneseToTenjiResult>(
       "WebDemoJapaneseToTenjiResult")
+      .property("sourceText", &WebDemoJapaneseToTenjiResult::source_text)
       .property("normalizedText",
                 &WebDemoJapaneseToTenjiResult::normalized_text)
       .property("normalizationEdits",
@@ -117,6 +118,8 @@ EMSCRIPTEN_BINDINGS(TenjiWebDemo) {
                 &WebDemoJapaneseToTenjiResult::kana_to_tenji_edits)
       .property("jaToTenjiEdits",
                 &WebDemoJapaneseToTenjiResult::ja_to_tenji_edits)
+      .property("sentenceText", &WebDemoJapaneseToTenjiResult::sentence_text)
+      .property("mcorpus", &WebDemoJapaneseToTenjiResult::mcorpus)
       .property("latticeJson", &WebDemoJapaneseToTenjiResult::lattice_json)
       .property("whitespaceDiagnostics",
                 &WebDemoJapaneseToTenjiResult::whitespace_diagnostics);
@@ -243,7 +246,19 @@ EMSCRIPTEN_BINDINGS(TenjiWebDemo) {
               return s;
             }
             return engine.ConvertJapaneseToTenji(raw_input,
-                                                 fine_grained_alignment);
+                                                 fine_grained_alignment,
+                                                 /*is_mcorpus=*/false);
+          })
+      .function(
+          "convertJapaneseToTenji",
+          +[](const TenjiWebDemoEngine& engine, const std::string& raw_input,
+              bool fine_grained_alignment,
+              bool is_mcorpus) -> absl::StatusOr<WebDemoJapaneseToTenjiResult> {
+            if (absl::Status s = EnsureIcuDataInitialized(); !s.ok()) {
+              return s;
+            }
+            return engine.ConvertJapaneseToTenji(
+                raw_input, fine_grained_alignment, is_mcorpus);
           })
       .class_function(
           "convertKanaToTenji",

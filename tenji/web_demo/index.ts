@@ -51,6 +51,7 @@ declare interface WasmStatusOr<T> extends EmbindHandle {
 declare interface WasmIcuEdits extends EditsLike, EmbindHandle {}
 
 declare interface WasmJapaneseToTenjiResult extends EmbindHandle {
+  readonly sourceText: string;
   readonly normalizedText: string;
   readonly normalizationEdits: WasmIcuEdits;
   readonly hasNormalizationChanges: boolean;
@@ -59,6 +60,8 @@ declare interface WasmJapaneseToTenjiResult extends EmbindHandle {
   readonly tenji: string;
   readonly kanaToTenjiEdits: WasmIcuEdits;
   readonly jaToTenjiEdits: WasmIcuEdits;
+  readonly sentenceText: string;
+  readonly mcorpus: string;
   readonly latticeJson: string;
   readonly whitespaceDiagnostics: string;
 }
@@ -90,6 +93,7 @@ declare interface WasmTenjiEngine extends EmbindHandle {
   convertJapaneseToTenji(
     rawInput: string,
     fineGrainedAlignment: boolean,
+    isMcorpus: boolean,
   ): WasmStatusOr<WasmJapaneseToTenjiResult>;
 }
 
@@ -195,7 +199,11 @@ async function openModelCache(): Promise<Cache | null> {
   }
 }
 
-function isCachedResponseFresh(cached: Response, headResp: Response): boolean {
+function isCachedResponseFresh(
+  cached: Response,
+  headResp: Response,
+  allowContentLengthMatch = false,
+): boolean {
   const cachedEtag = cached.headers.get('ETag');
   const liveEtag = headResp.headers.get('ETag');
   if (cachedEtag !== null && liveEtag !== null) {
@@ -211,7 +219,30 @@ function isCachedResponseFresh(cached: Response, headResp: Response): boolean {
       (cachedLen === null || liveLen === null || cachedLen === liveLen)
     );
   }
+  if (
+    allowContentLengthMatch &&
+    cachedEtag === null &&
+    liveEtag === null &&
+    cachedLastMod === null &&
+    liveLastMod === null
+  ) {
+    const cachedLen = cached.headers.get('Content-Length');
+    const liveLen = headResp.headers.get('Content-Length');
+    return cachedLen !== null && liveLen !== null && cachedLen === liveLen;
+  }
   return false;
+}
+
+async function deleteCachedAsset(filename: string): Promise<void> {
+  const cache = await openModelCache();
+  if (cache === null) {
+    return;
+  }
+  try {
+    await cache.delete(resolveModelAssetUrl(filename));
+  } catch {
+    // Ignore CacheStorage deletion errors.
+  }
 }
 
 class HttpStatusError extends Error {
@@ -259,7 +290,11 @@ function createAbortError(): Error {
 }
 
 function isAbortError(err: unknown): boolean {
-  return err instanceof Error && err.name === 'AbortError';
+  return (
+    (err instanceof Error ||
+      (typeof DOMException !== 'undefined' && err instanceof DOMException)) &&
+    err.name === 'AbortError'
+  );
 }
 
 async function fetchWithTimeout(
@@ -362,6 +397,8 @@ async function probeHeadResponse(
   return resp;
 }
 
+let onLiveAssetNetworkSuccess: (() => void) | null = null;
+
 async function openAssetResponse(
   filename: string,
   options: OpenAssetOptions = {},
@@ -371,6 +408,7 @@ async function openAssetResponse(
     throw createAbortError();
   }
   const url = resolveModelAssetUrl(filename);
+  const allowContentLengthMatch = filename !== MODELS_VERSION_FILENAME;
   const cache = await openModelCache();
   if (signal?.aborted) {
     throw createAbortError();
@@ -397,7 +435,7 @@ async function openAssetResponse(
     }
     const recentHead = consumeRecentHeadResponse(url);
     if (recentHead !== null) {
-      if (isCachedResponseFresh(cached, recentHead)) {
+      if (isCachedResponseFresh(cached, recentHead, allowContentLengthMatch)) {
         return {
           response: cached,
           fromCache: true,
@@ -414,7 +452,9 @@ async function openAssetResponse(
       try {
         const headResp = await probeHeadResponse(url, false, signal);
         if (headResp.ok) {
-          if (isCachedResponseFresh(cached, headResp)) {
+          if (
+            isCachedResponseFresh(cached, headResp, allowContentLengthMatch)
+          ) {
             return {
               response: cached,
               fromCache: true,
@@ -504,8 +544,9 @@ async function openAssetResponse(
     );
   }
   modelNetworkFallbackUntilMs = 0;
+  onLiveAssetNetworkSuccess?.();
   const cacheDone =
-    cache !== null
+    cache !== null && !response.redirected
       ? cache.put(url, response.clone()).catch((err: unknown) => {
           if (!signal?.aborted && !isAbortError(err)) {
             console.warn(`Failed to cache model asset "${filename}":`, err);
@@ -986,11 +1027,14 @@ async function copyTextToClipboard(text: string): Promise<void> {
 }
 
 interface CachedInternalsData {
-  readonly rawInput: string;
+  readonly isMcorpus: boolean;
+  readonly sourceText: string;
   readonly normalizedText: string;
   readonly hasNormalizationChanges: boolean;
   readonly normEditSpans: readonly EditSpan[];
   readonly normChangeCount: number;
+  readonly sentenceText: string;
+  readonly mcorpus: string;
   readonly latticeJson: string;
   readonly whitespaceDecisions: readonly WhitespaceDecision[];
 }
@@ -1013,6 +1057,7 @@ function setSelectedMode(form: HTMLFormElement, mode: DemoMode): void {
 
 function populateStateFromUrl(
   form: HTMLFormElement,
+  mcorpusCheckbox: HTMLInputElement,
   fineAlignCheckbox: HTMLInputElement,
   showKanaCheckbox: HTMLInputElement,
   highlightSpacesCheckbox: HTMLInputElement,
@@ -1031,6 +1076,8 @@ function populateStateFromUrl(
   const explicitInput = params.has('input')
     ? (params.get('input') ?? '')
     : undefined;
+
+  mcorpusCheckbox.checked = params.get('format') === 'mcorpus';
 
   const coarseParam = params.get('coarse');
   fineAlignCheckbox.checked = coarseParam !== '1' && coarseParam !== 'true';
@@ -1061,6 +1108,7 @@ function populateStateFromUrl(
 function syncUrlFromState(
   mode: DemoMode,
   inputValue: string,
+  isMcorpus: boolean,
   fineGrained: boolean,
   showKana: boolean,
   highlightSpaces: boolean,
@@ -1083,6 +1131,9 @@ function syncUrlFromState(
     nextParams.set('input', inputValue);
   }
 
+  if (isMcorpus) {
+    nextParams.set('format', 'mcorpus');
+  }
   if (!fineGrained) {
     nextParams.set('coarse', '1');
   }
@@ -1115,12 +1166,18 @@ function requireElement<T extends Element>(
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
-  registerServiceWorker();
-
   const form = requireElement('#input-form', HTMLFormElement);
   const inputLabel = requireElement('#input-form-label', HTMLLabelElement);
   const inputTextArea = requireElement('#input-form-text', HTMLTextAreaElement);
   const clearInputBtn = requireElement('#clear-input-btn', HTMLButtonElement);
+  const constraintsBar = requireElement('#constraints-bar', HTMLElement);
+  const mcorpusCheckbox = requireElement(
+    '#mcorpus-input-checkbox',
+    HTMLInputElement,
+  );
+  const mcorpusHelperBar = requireElement('#mcorpus-helper-bar', HTMLElement);
+  const mcorpusPlaceholder =
+    inputTextArea.dataset['mcorpusPlaceholder'] ?? inputTextArea.placeholder;
   const modeHelpBtn = requireElement('#mode-help-btn', HTMLButtonElement);
   const modeHelpDialog = requireElement('#mode-help-dialog', HTMLDialogElement);
   const modeHelpCloseBtn = requireElement(
@@ -1201,6 +1258,22 @@ window.addEventListener('DOMContentLoaded', async () => {
     '#normalization-output',
     HTMLElement,
   );
+  const mcorpusOutputSection = requireElement(
+    '#mcorpus-output-section',
+    HTMLElement,
+  );
+  const mcorpusRow = requireElement('#mcorpus-row', HTMLElement);
+  const mcorpusOutput = requireElement('#mcorpus-output', HTMLElement);
+  const copyMcorpusBtn = requireElement('#copy-mcorpus-btn', HTMLButtonElement);
+  const sentenceTextRow = requireElement('#sentence-text-row', HTMLElement);
+  const sentenceTextOutput = requireElement(
+    '#sentence-text-output',
+    HTMLElement,
+  );
+  const copySentenceTextBtn = requireElement(
+    '#copy-sentence-text-btn',
+    HTMLButtonElement,
+  );
   const latticeSection = requireElement('#lattice-section', HTMLElement);
   const mecariLatticeEl = requireElement('#mecari-lattice', HTMLElement);
   const whitespaceSection = requireElement('#whitespace-section', HTMLElement);
@@ -1236,6 +1309,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   const initialUrlState = populateStateFromUrl(
     form,
+    mcorpusCheckbox,
     fineAlignCheckbox,
     showKanaCheckbox,
     highlightSpacesCheckbox,
@@ -1284,23 +1358,12 @@ window.addEventListener('DOMContentLoaded', async () => {
   let latestSpacedKanaText = '';
   let latestInternalsData: CachedInternalsData | null = null;
   let internalsDomDirty = false;
-  let copyOutputTimer: number | null = null;
-  let copyKanaTimer: number | null = null;
+  const copyButtonResetters: Array<() => void> = [];
 
   const resetCopyButtons = (): void => {
-    if (copyOutputTimer !== null) {
-      window.clearTimeout(copyOutputTimer);
-      copyOutputTimer = null;
+    for (const reset of copyButtonResetters) {
+      reset();
     }
-    copyOutputBtn.textContent = 'Copy';
-    copyOutputBtn.classList.remove('is-copied');
-
-    if (copyKanaTimer !== null) {
-      window.clearTimeout(copyKanaTimer);
-      copyKanaTimer = null;
-    }
-    copyKanaBtn.textContent = 'Copy kana';
-    copyKanaBtn.classList.remove('is-copied');
   };
 
   const elementsByGroupId = new Map<number, HTMLElement[]>();
@@ -1424,15 +1487,20 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   const updateModeChrome = (mode: DemoMode): void => {
     const spec = getModeSpec(mode);
+    const isJaMode = mode === 'ja_to_tenji';
+    const isMcorpusMode = isJaMode && mcorpusCheckbox.checked;
     inputLabel.textContent = spec.inputLabel;
-    inputTextArea.placeholder = spec.placeholder;
+    inputTextArea.placeholder = isMcorpusMode
+      ? mcorpusPlaceholder
+      : spec.placeholder;
+    constraintsBar.classList.toggle('tenji-hidden', !isJaMode);
+    mcorpusHelperBar.classList.toggle('tenji-hidden', !isMcorpusMode);
     activeModeBadge.textContent = spec.badge;
     updateModelsVersionBadge(mode);
     sourceAlignLabel.textContent = spec.alignedSourceLabel;
     outputCardTitle.textContent =
       mode === 'tenji_to_kana' ? 'Hiragana Output' : 'Tenji Output';
 
-    const isJaMode = mode === 'ja_to_tenji';
     fineAlignAnchor.classList.toggle('tenji-invisible', !isJaMode);
     fineAlignAnchor.setAttribute('aria-hidden', isJaMode ? 'false' : 'true');
     fineAlignControl.classList.toggle('tenji-invisible', !isJaMode);
@@ -1459,7 +1527,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
     if (data.hasNormalizationChanges && data.normEditSpans.length > 0) {
       renderNormalizationAlignmentFromSpans(
-        textEncoder.encode(data.rawInput),
+        textEncoder.encode(data.sourceText),
         data.normEditSpans,
         textEncoder.encode(data.normalizedText),
         normalizationOutput,
@@ -1469,6 +1537,17 @@ window.addEventListener('DOMContentLoaded', async () => {
       normalizationOutput.replaceChildren();
       normalizationSection.classList.add('tenji-hidden');
     }
+
+    const hasMcorpus = data.mcorpus.length > 0;
+    const hasSentenceText = data.isMcorpus && data.sentenceText.length > 0;
+    mcorpusOutput.textContent = hasMcorpus ? data.mcorpus : '';
+    mcorpusRow.classList.toggle('tenji-hidden', !hasMcorpus);
+    sentenceTextOutput.textContent = hasSentenceText ? data.sentenceText : '';
+    sentenceTextRow.classList.toggle('tenji-hidden', !hasSentenceText);
+    mcorpusOutputSection.classList.toggle(
+      'tenji-hidden',
+      !(hasMcorpus || hasSentenceText),
+    );
 
     if (data.latticeJson.length > 0) {
       mecariLatticeEl.setAttribute('data-lattice', data.latticeJson);
@@ -1507,8 +1586,14 @@ window.addEventListener('DOMContentLoaded', async () => {
         }`,
       );
     }
+    if (
+      data.mcorpus.length > 0 ||
+      (data.isMcorpus && data.sentenceText.length > 0)
+    ) {
+      parts.push('Annotated output');
+    }
     if (data.latticeJson.length > 0) {
-      parts.push('Mecari lattice');
+      parts.push('Lattice');
     }
     parts.push(
       `${data.whitespaceDecisions.length} whitespace ${
@@ -1547,6 +1632,11 @@ window.addEventListener('DOMContentLoaded', async () => {
     internalsPanel.classList.add('tenji-hidden');
     normalizationOutput.replaceChildren();
     normalizationSection.classList.add('tenji-hidden');
+    mcorpusOutput.textContent = '';
+    mcorpusRow.classList.add('tenji-hidden');
+    sentenceTextOutput.textContent = '';
+    sentenceTextRow.classList.add('tenji-hidden');
+    mcorpusOutputSection.classList.add('tenji-hidden');
     mecariLatticeEl.removeAttribute('data-lattice');
     latticeSection.classList.add('tenji-hidden');
     whitespaceOutput.replaceChildren();
@@ -1589,17 +1679,21 @@ window.addEventListener('DOMContentLoaded', async () => {
     let loadPromise: Promise<void> | null = null;
     loadPromise = (async () => {
       let buffer: WasmAlignedByteBuffer | null = null;
+      let cacheDone: Promise<void> = Promise.resolve();
+      let opened = false;
       try {
-        const {response, fromCache, cacheDone} = await openAssetResponse(
-          PRON_ALIGNER_FILENAME,
-          {optional: true, signal},
-        );
+        const asset = await openAssetResponse(PRON_ALIGNER_FILENAME, {
+          optional: true,
+          signal,
+        });
+        opened = true;
+        cacheDone = asset.cacheDone;
         buffer = await readResponseToAlignedBuffer(
           mod,
-          response,
+          asset.response,
           PRON_ALIGNER_FILENAME,
           scopedProgress,
-          fromCache,
+          asset.fromCache,
           signal,
         );
         if (signal.aborted) {
@@ -1617,6 +1711,10 @@ window.addEventListener('DOMContentLoaded', async () => {
         if (signal.aborted || isAbortError(err)) {
           return;
         }
+        if (opened) {
+          await cacheDone.catch(() => {});
+          await deleteCachedAsset(PRON_ALIGNER_FILENAME);
+        }
         // PronAligner is optional (`JapaneseToTenjiConverter` falls back to
         // subnode alignment when unavailable). Suppress per-keystroke retries:
         // latch until `online` on permanent 4xx, or back off on transient errors.
@@ -1625,6 +1723,7 @@ window.addEventListener('DOMContentLoaded', async () => {
             err instanceof HttpStatusError &&
             err.status >= 400 &&
             err.status < 500 &&
+            err.status !== 408 &&
             err.status !== 429;
           pronAlignerRetryAfterMs = isPermanentMissing
             ? Number.POSITIVE_INFINITY
@@ -1659,17 +1758,20 @@ window.addEventListener('DOMContentLoaded', async () => {
     let loadPromise: Promise<void> | null = null;
     loadPromise = (async () => {
       let buffer: WasmAlignedByteBuffer | null = null;
+      let cacheDone: Promise<void> = Promise.resolve();
+      let opened = false;
       try {
-        const {response, fromCache, cacheDone} = await openAssetResponse(
-          WHITESPACE_MODEL_FILENAME,
-          {signal},
-        );
+        const asset = await openAssetResponse(WHITESPACE_MODEL_FILENAME, {
+          signal,
+        });
+        opened = true;
+        cacheDone = asset.cacheDone;
         buffer = await readResponseToAlignedBuffer(
           mod,
-          response,
+          asset.response,
           WHITESPACE_MODEL_FILENAME,
           scopedProgress,
-          fromCache,
+          asset.fromCache,
           signal,
         );
         if (signal.aborted) {
@@ -1683,6 +1785,12 @@ window.addEventListener('DOMContentLoaded', async () => {
           eng.loadWhitespaceModelFromBuffer(buffer),
           `Loading ${WHITESPACE_MODEL_FILENAME}`,
         );
+      } catch (err: unknown) {
+        if (opened && !signal.aborted && !isAbortError(err)) {
+          await cacheDone.catch(() => {});
+          await deleteCachedAsset(WHITESPACE_MODEL_FILENAME);
+        }
+        throw err;
       } finally {
         if (buffer !== null) {
           buffer.delete();
@@ -1712,21 +1820,22 @@ window.addEventListener('DOMContentLoaded', async () => {
     let loadPromise: Promise<void> | null = null;
     loadPromise = (async () => {
       let buffer: WasmAlignedByteBuffer | null = null;
+      let cacheDone: Promise<void> = Promise.resolve();
+      let opened = false;
       try {
-        const {response, fromCache, cacheDone} = await openAssetResponse(
-          MECARI_TENJI_FILENAME,
-          {signal},
-        );
+        const asset = await openAssetResponse(MECARI_TENJI_FILENAME, {signal});
+        opened = true;
+        cacheDone = asset.cacheDone;
         if (signal.aborted) {
-          await response.body?.cancel().catch(() => {});
+          await asset.response.body?.cancel().catch(() => {});
           throw createAbortError();
         }
         buffer = await readResponseToAlignedBuffer(
           mod,
-          response,
+          asset.response,
           MECARI_TENJI_FILENAME,
           scopedProgress,
-          fromCache,
+          asset.fromCache,
           signal,
         );
         if (signal.aborted) {
@@ -1762,6 +1871,12 @@ window.addEventListener('DOMContentLoaded', async () => {
           eng.loadMecariModelFromBuffer(buffer),
           `Initializing ${MECARI_TENJI_FILENAME}`,
         );
+      } catch (err: unknown) {
+        if (opened && !signal.aborted && !isAbortError(err)) {
+          await cacheDone.catch(() => {});
+          await deleteCachedAsset(MECARI_TENJI_FILENAME);
+        }
+        throw err;
       } finally {
         if (mecariModelPromise === loadPromise) {
           mecariModelPromise = null;
@@ -1775,51 +1890,67 @@ window.addEventListener('DOMContentLoaded', async () => {
     return loadPromise;
   };
 
+  type AssetProbeStatus = 'available' | 'missing' | 'unknown' | 'offline';
+
   interface JapaneseModelProbeResult {
-    readonly available: boolean;
-    readonly allNetworkFailed: boolean;
+    readonly status: AssetProbeStatus;
+    readonly offlineMode: boolean;
   }
+
+  let jaPillDisabledForOffline = false;
 
   const probeJapaneseModelsAvailable =
     async (): Promise<JapaneseModelProbeResult> => {
       const cache = await openModelCache();
-      let anyNetworkSucceeded = false;
+      let anyNetworkReachable = false;
+      let anyHardNetworkFailure = false;
+      let anyTimeoutOrServerError = false;
       const checkAsset = async (
         filename: string,
         isLoadedInEngine: boolean,
-      ): Promise<boolean> => {
-        const url = resolveModelAssetUrl(filename);
-        if (!isOfflineForUrl(url)) {
-          try {
-            const resp = await probeHeadResponse(url, true);
-            if (resp.ok || resp.status === 405 || resp.status === 501) {
-              anyNetworkSucceeded = true;
-              return true;
-            }
-            if (resp.status < 500 && resp.status !== 429) {
-              anyNetworkSucceeded = true;
-              return isLoadedInEngine;
-            }
-          } catch {
-            // Fall back to CacheStorage check when offline or timed out.
-          }
-        }
+      ): Promise<AssetProbeStatus> => {
         if (isLoadedInEngine) {
-          return true;
+          return 'available';
         }
+        const url = resolveModelAssetUrl(filename);
+        let isCached = false;
         if (cache !== null) {
           try {
-            const cached = await cache.match(url);
-            if (cached) {
-              return true;
-            }
+            isCached = Boolean(await cache.match(url));
           } catch {
             // Ignore CacheStorage lookup errors.
           }
         }
-        return false;
+        if (isOfflineForUrl(url)) {
+          return isCached ? 'available' : 'offline';
+        }
+        try {
+          const resp = await probeHeadResponse(url, true);
+          if (resp.ok || resp.status === 405 || resp.status === 501) {
+            anyNetworkReachable = true;
+            return 'available';
+          }
+          if (
+            resp.status >= 400 &&
+            resp.status < 500 &&
+            resp.status !== 408 &&
+            resp.status !== 429
+          ) {
+            anyNetworkReachable = true;
+            return 'missing';
+          }
+          anyTimeoutOrServerError = true;
+          return isCached ? 'available' : 'unknown';
+        } catch (err: unknown) {
+          if (isAbortError(err)) {
+            anyTimeoutOrServerError = true;
+            return isCached ? 'available' : 'unknown';
+          }
+          anyHardNetworkFailure = true;
+          return isCached ? 'available' : 'offline';
+        }
       };
-      const [hasMecari, hasWs] = await Promise.all([
+      const [mecariStatus, wsStatus] = await Promise.all([
         checkAsset(
           MECARI_TENJI_FILENAME,
           Boolean(engine && engine.hasMecariModel()),
@@ -1829,10 +1960,26 @@ window.addEventListener('DOMContentLoaded', async () => {
           Boolean(engine && engine.hasWhitespaceModel()),
         ),
       ]);
-      return {
-        available: hasMecari && hasWs,
-        allNetworkFailed: !anyNetworkSucceeded,
-      };
+      const explicitOffline = isOfflineForUrl(
+        resolveModelAssetUrl(MECARI_TENJI_FILENAME),
+      );
+      const offlineMode =
+        explicitOffline ||
+        (anyHardNetworkFailure &&
+          !anyNetworkReachable &&
+          !anyTimeoutOrServerError);
+
+      let status: AssetProbeStatus;
+      if (mecariStatus === 'available' && wsStatus === 'available') {
+        status = 'available';
+      } else if (offlineMode) {
+        status = 'offline';
+      } else if (mecariStatus === 'missing' || wsStatus === 'missing') {
+        status = 'missing';
+      } else {
+        status = 'unknown';
+      }
+      return {status, offlineMode};
     };
 
   const applyJapaneseModeAvailability = (
@@ -1844,21 +1991,23 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (!jaRadio) {
       return;
     }
-    const offlineMode =
-      isOfflineForUrl(resolveModelAssetUrl(MECARI_TENJI_FILENAME)) ||
-      probeResult.allNetworkFailed;
-    const isLoadedOrAvailable =
-      probeResult.available ||
-      Boolean(engine && engine.isJapaneseToTenjiReady()) ||
-      inputState.activeMode === 'ja_to_tenji';
-    jaRadio.disabled = !isLoadedOrAvailable;
+    const isLoaded = Boolean(engine && engine.isJapaneseToTenjiReady());
+    const isOfflineUnavailable = !isLoaded && probeResult.status === 'offline';
+    const isMissing = !isLoaded && probeResult.status === 'missing';
+    const shouldDisable =
+      isOfflineUnavailable ||
+      (isMissing && inputState.activeMode !== 'ja_to_tenji');
+    jaRadio.disabled = shouldDisable;
+    jaPillDisabledForOffline = isOfflineUnavailable;
     const pillLabel = jaRadio.closest('label');
     if (pillLabel) {
-      pillLabel.title = isLoadedOrAvailable
-        ? ''
-        : offlineMode
-          ? 'Models not cached for offline use'
-          : 'Unavailable in local ./models/ directory';
+      if (isOfflineUnavailable) {
+        pillLabel.title = 'Models not cached for offline use';
+      } else if (shouldDisable) {
+        pillLabel.title = 'Unavailable in local ./models/ directory';
+      } else {
+        pillLabel.title = '';
+      }
     }
   };
 
@@ -1877,6 +2026,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     syncUrlFromState(
       activeMode,
       rawInput,
+      mcorpusCheckbox.checked,
       fineAlignCheckbox.checked,
       showKanaCheckbox.checked,
       highlightSpacesCheckbox.checked,
@@ -2004,9 +2154,11 @@ window.addEventListener('DOMContentLoaded', async () => {
       }
       progress.setReady(modeSpec);
 
+      const isMcorpus = mcorpusCheckbox.checked;
       const statusOrRes = engine.convertJapaneseToTenji(
         rawInput,
         fineAlignCheckbox.checked,
+        isMcorpus,
       );
       try {
         if (!statusOrRes.ok) {
@@ -2022,12 +2174,20 @@ window.addEventListener('DOMContentLoaded', async () => {
 
         const res = statusOrRes.value;
         try {
+          const sourceText = res.sourceText;
           const normalizedText = res.normalizedText;
           const hasNormalizationChanges = Boolean(res.hasNormalizationChanges);
           const spacedKana = res.spacedKana;
           const tenji = res.tenji;
+          const sentenceText = res.sentenceText;
+          const mcorpus = res.mcorpus;
           const latticeJson = res.latticeJson;
           const whitespaceDiagnostics = res.whitespaceDiagnostics;
+
+          if (sourceText.length === 0 && tenji.length === 0) {
+            clearOutputs();
+            return;
+          }
 
           let normEditSpans: readonly EditSpan[] = [];
           let normChangeCount = 0;
@@ -2068,7 +2228,7 @@ window.addEventListener('DOMContentLoaded', async () => {
           latestSpacedKanaText = spacedKana;
 
           const threeWay = buildThreeWayAlignment(
-            rawInput,
+            sourceText,
             spacedKana,
             tenji,
             jaToKanaSpans,
@@ -2087,11 +2247,14 @@ window.addEventListener('DOMContentLoaded', async () => {
           outputSection.classList.remove('tenji-hidden');
 
           latestInternalsData = {
-            rawInput,
+            isMcorpus,
+            sourceText,
             normalizedText,
             hasNormalizationChanges,
             normEditSpans,
             normChangeCount,
+            sentenceText,
+            mcorpus,
             latticeJson,
             whitespaceDecisions: parseWhitespaceDiagnostics(
               whitespaceDiagnostics,
@@ -2107,6 +2270,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       }
     } catch (err: unknown) {
       if (seq === requestSequence && !isAbortError(err)) {
+        clearOutputs();
         progress.setReady(modeSpec);
         showError(err instanceof Error ? err.message : String(err));
       }
@@ -2127,6 +2291,24 @@ window.addEventListener('DOMContentLoaded', async () => {
   clearInputBtn.addEventListener('click', () => {
     inputState.setCurrentInput('');
     inputTextArea.value = '';
+    void runConversion();
+    inputTextArea.focus();
+  });
+
+  mcorpusHelperBar.addEventListener('click', (event: MouseEvent) => {
+    const target = event.target;
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const chip = target.closest<HTMLButtonElement>('[data-mcorpus-example]');
+    const example = chip?.dataset['mcorpusExample'];
+    if (example === undefined) {
+      return;
+    }
+    mcorpusCheckbox.checked = true;
+    inputState.setCurrentInput(example);
+    inputTextArea.value = example;
+    updateModeChrome(inputState.activeMode);
     void runConversion();
     inputTextArea.focus();
   });
@@ -2153,6 +2335,11 @@ window.addEventListener('DOMContentLoaded', async () => {
       void runConversion();
       return;
     }
+    if (event.target === mcorpusCheckbox) {
+      updateModeChrome(inputState.activeMode);
+      void runConversion();
+      return;
+    }
     if (
       event.target === inputTextArea &&
       inputTextArea.value !== inputState.currentInput
@@ -2171,6 +2358,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     inputState.setCurrentInput(inputTextArea.value);
     const popped = populateStateFromUrl(
       form,
+      mcorpusCheckbox,
       fineAlignCheckbox,
       showKanaCheckbox,
       highlightSpacesCheckbox,
@@ -2188,35 +2376,44 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   try {
     progress.show('Loading Tenji WebAssembly runtime…', null);
-    void fetchModelsVersionLabel().then((version) => {
-      if (version !== null) {
-        modelsVersionLabel = version;
-        updateModelsVersionBadge(inputState.activeMode);
-      }
-    });
-    const [loadedWasm, jaProbeResult] = await Promise.all([
+    const offlineAtStartup = isOfflineForUrl(
+      resolveModelAssetUrl(MECARI_TENJI_FILENAME),
+    );
+    const [loadedWasm, startupOfflineProbe] = await Promise.all([
       loadTenjiWasm(),
-      probeJapaneseModelsAvailable(),
+      offlineAtStartup ? probeJapaneseModelsAvailable() : Promise.resolve(null),
     ]);
     wasmModule = loadedWasm;
     engine = new wasmModule.TenjiWebDemoEngine();
 
-    if (
-      !jaProbeResult.available &&
-      !hasExplicitModeSelection &&
-      inputState.activeMode === 'ja_to_tenji'
-    ) {
-      inputState.setCurrentInput(inputTextArea.value);
-      const transferCurrentInput =
-        hasExplicitInputSelection ||
-        inputState.currentInput !== getModeSpec('ja_to_tenji').defaultSample;
-      inputTextArea.value = inputState.fallbackInitialMode('kana_to_tenji', {
-        transferCurrentInput,
-      });
-      setSelectedMode(form, inputState.activeMode);
-      updateModeChrome(inputState.activeMode);
+    const fallbackToKanaIfJapaneseUnavailable = (
+      probeResult: JapaneseModelProbeResult,
+    ): boolean => {
+      const isUnavailable =
+        probeResult.status === 'missing' || probeResult.status === 'offline';
+      if (
+        isUnavailable &&
+        !hasExplicitModeSelection &&
+        inputState.activeMode === 'ja_to_tenji'
+      ) {
+        inputState.setCurrentInput(inputTextArea.value);
+        const transferCurrentInput =
+          hasExplicitInputSelection ||
+          inputState.currentInput !== getModeSpec('ja_to_tenji').defaultSample;
+        inputTextArea.value = inputState.fallbackInitialMode('kana_to_tenji', {
+          transferCurrentInput,
+        });
+        setSelectedMode(form, inputState.activeMode);
+        updateModeChrome(inputState.activeMode);
+        return true;
+      }
+      return false;
+    };
+
+    if (startupOfflineProbe !== null) {
+      fallbackToKanaIfJapaneseUnavailable(startupOfflineProbe);
+      applyJapaneseModeAvailability(startupOfflineProbe);
     }
-    applyJapaneseModeAvailability(jaProbeResult);
 
     let probeSequence = 0;
     const refreshModelAvailability = (retryIfUnloaded: boolean): void => {
@@ -2230,7 +2427,9 @@ window.addEventListener('DOMContentLoaded', async () => {
         applyJapaneseModeAvailability(result);
         if (
           retryIfUnloaded &&
-          result.available &&
+          !result.offlineMode &&
+          result.status !== 'missing' &&
+          result.status !== 'offline' &&
           inputState.activeMode === 'ja_to_tenji' &&
           engine !== null &&
           !engine.isJapaneseToTenjiReady() &&
@@ -2239,6 +2438,11 @@ window.addEventListener('DOMContentLoaded', async () => {
           void runConversion();
         }
       });
+    };
+    onLiveAssetNetworkSuccess = (): void => {
+      if (jaPillDisabledForOffline) {
+        refreshModelAvailability(false);
+      }
     };
     window.addEventListener('online', () => {
       pronAlignerEpoch++;
@@ -2257,53 +2461,65 @@ window.addEventListener('DOMContentLoaded', async () => {
       refreshModelAvailability(false);
     });
 
-    copyOutputBtn.addEventListener('click', () => {
-      void (async () => {
-        try {
-          await copyTextToClipboard(latestPrimaryText);
-          if (copyOutputTimer !== null) {
-            window.clearTimeout(copyOutputTimer);
-          }
-          copyOutputBtn.textContent = 'Copied!';
-          copyOutputBtn.classList.add('is-copied');
-          copyOutputTimer = window.setTimeout(() => {
-            copyOutputBtn.textContent = 'Copy';
-            copyOutputBtn.classList.remove('is-copied');
-            copyOutputTimer = null;
-          }, 1500);
-        } catch (err: unknown) {
-          showError(
-            `Failed to copy output: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
+    const attachCopyButton = (
+      button: HTMLButtonElement,
+      defaultLabel: string,
+      getText: () => string,
+      errorContext: string,
+    ): void => {
+      let timer: number | null = null;
+      copyButtonResetters.push(() => {
+        if (timer !== null) {
+          window.clearTimeout(timer);
+          timer = null;
         }
-      })();
-    });
+        button.textContent = defaultLabel;
+        button.classList.remove('is-copied');
+      });
+      button.addEventListener('click', () => {
+        void (async () => {
+          try {
+            await copyTextToClipboard(getText());
+            if (timer !== null) {
+              window.clearTimeout(timer);
+            }
+            button.textContent = 'Copied!';
+            button.classList.add('is-copied');
+            timer = window.setTimeout(() => {
+              button.textContent = defaultLabel;
+              button.classList.remove('is-copied');
+              timer = null;
+            }, 1500);
+          } catch (err: unknown) {
+            showError(
+              `Failed to copy ${errorContext}: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
+          }
+        })();
+      });
+    };
 
-    copyKanaBtn.addEventListener('click', () => {
-      void (async () => {
-        try {
-          await copyTextToClipboard(latestSpacedKanaText);
-          if (copyKanaTimer !== null) {
-            window.clearTimeout(copyKanaTimer);
-          }
-          copyKanaBtn.textContent = 'Copied!';
-          copyKanaBtn.classList.add('is-copied');
-          copyKanaTimer = window.setTimeout(() => {
-            copyKanaBtn.textContent = 'Copy kana';
-            copyKanaBtn.classList.remove('is-copied');
-            copyKanaTimer = null;
-          }, 1500);
-        } catch (err: unknown) {
-          showError(
-            `Failed to copy kana: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        }
-      })();
-    });
+    attachCopyButton(copyOutputBtn, 'Copy', () => latestPrimaryText, 'output');
+    attachCopyButton(
+      copyKanaBtn,
+      'Copy kana',
+      () => latestSpacedKanaText,
+      'kana',
+    );
+    attachCopyButton(
+      copyMcorpusBtn,
+      'Copy',
+      () => mcorpusOutput.textContent ?? '',
+      'mcorpus output',
+    );
+    attachCopyButton(
+      copySentenceTextBtn,
+      'Copy',
+      () => sentenceTextOutput.textContent ?? '',
+      'sentence text',
+    );
 
     internalsToggleBtn.addEventListener('click', () => {
       showInternals = !showInternals;
@@ -2311,6 +2527,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       syncUrlFromState(
         inputState.activeMode,
         inputTextArea.value,
+        mcorpusCheckbox.checked,
         fineAlignCheckbox.checked,
         showKanaCheckbox.checked,
         highlightSpacesCheckbox.checked,
@@ -2327,6 +2544,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         syncUrlFromState(
           inputState.activeMode,
           inputTextArea.value,
+          mcorpusCheckbox.checked,
           fineAlignCheckbox.checked,
           showKanaCheckbox.checked,
           highlightSpacesCheckbox.checked,
@@ -2342,6 +2560,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         syncUrlFromState(
           inputState.activeMode,
           inputTextArea.value,
+          mcorpusCheckbox.checked,
           fineAlignCheckbox.checked,
           showKanaCheckbox.checked,
           highlightSpacesCheckbox.checked,
@@ -2353,9 +2572,47 @@ window.addEventListener('DOMContentLoaded', async () => {
     });
 
     await runConversion();
+
+    // Defer non-critical background fetches (service worker precache, version
+    // badge, and model availability probing) until after initial conversion
+    // completes so they do not contend with startup on high-latency hosts.
+    if (startupOfflineProbe === null) {
+      const initialJaLoadFailed =
+        inputState.activeMode === 'ja_to_tenji' &&
+        !hasInFlightModelLoad() &&
+        inputTextArea.value.length > 0 &&
+        !engine.isJapaneseToTenjiReady();
+      if (initialJaLoadFailed && !hasExplicitModeSelection) {
+        const probeSeq = ++probeSequence;
+        const fallbackProbe = await probeJapaneseModelsAvailable();
+        if (probeSeq === probeSequence) {
+          const switched = fallbackToKanaIfJapaneseUnavailable(fallbackProbe);
+          applyJapaneseModeAvailability(fallbackProbe);
+          if (switched) {
+            await runConversion();
+          }
+        }
+      } else {
+        const probeSeq = ++probeSequence;
+        void probeJapaneseModelsAvailable().then((result) => {
+          if (probeSeq !== probeSequence) {
+            return;
+          }
+          applyJapaneseModeAvailability(result);
+        });
+      }
+    }
+    void fetchModelsVersionLabel().then((version) => {
+      if (version !== null) {
+        modelsVersionLabel = version;
+        updateModelsVersionBadge(inputState.activeMode);
+      }
+    });
+    registerServiceWorker();
   } catch (err: unknown) {
     loadingStatusDot.classList.remove('is-loading');
     progressBar.classList.remove('is-active');
+    loadingStatusText.textContent = '';
     showError(
       `Failed to initialize Tenji WebAssembly demo: ${
         err instanceof Error ? err.message : String(err)

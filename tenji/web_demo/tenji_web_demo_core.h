@@ -120,6 +120,7 @@ class StreamingXzDecompressor {
 
 // Full analysis & conversion payload for Japanese -> Spaced Kana -> Tenji.
 struct WebDemoJapaneseToTenjiResult {
+  std::string source_text;
   std::string normalized_text;
   icu::Edits normalization_edits;
   bool has_normalization_changes = false;
@@ -131,6 +132,8 @@ struct WebDemoJapaneseToTenjiResult {
   icu::Edits kana_to_tenji_edits;
   icu::Edits ja_to_tenji_edits;
 
+  std::string sentence_text;
+  std::string mcorpus;
   std::string lattice_json;
   std::string whitespace_diagnostics;
 };
@@ -194,13 +197,15 @@ class TenjiWebDemoEngine {
     return HasMecariModel() && HasWhitespaceModel();
   }
 
-  // Normalizes `raw_input`, analyzes it with the loaded `mecari_tenji` and
-  // `ja_tenji_whitespace` models, and converts it to Tenji Braille along with
-  // step-by-step `icu::Edits`, Mecari lattice JSON, and MaxEnt whitespace
-  // insertion diagnostics. When `fine_grained_alignment` is true and
-  // `HasPronAligner()` holds, uses `PronAlignerData` for per-kanji alignment.
+  // Parses optional mcorpus constraints, normalizes the text, analyzes it with
+  // the loaded `mecari_tenji` and `ja_tenji_whitespace` models, and converts it
+  // to Tenji Braille along with step-by-step `icu::Edits`, serialized `mcorpus`
+  // output, Mecari lattice JSON, and MaxEnt whitespace insertion diagnostics.
+  // When `fine_grained_alignment` is true and `HasPronAligner()` holds, uses
+  // `PronAlignerData` for per-kanji alignment.
   absl::StatusOr<WebDemoJapaneseToTenjiResult> ConvertJapaneseToTenji(
-      absl::string_view raw_input, bool fine_grained_alignment = true) const;
+      absl::string_view raw_input, bool fine_grained_alignment = true,
+      bool is_mcorpus = false) const;
 
   // Converts spaced Kana (plus ASCII digits/Latin/punctuation) to Tenji Braille
   // using Tenji's embedded rule tables. Requires no external model files.

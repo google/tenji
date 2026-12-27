@@ -68,7 +68,7 @@ absl::StatusOr<absl::InlinedVector<uint32_t, 8>> GetSubnodeTextOffsets(
         subnode.spelling().empty() ? subnode.pron() : subnode.spelling();
     if (subnode_spelling.empty()) {
       ++current_subnode_index;
-      result.push_back(result.back());
+      result.push_back(current_offset);
       continue;
     }
     if (subnode_spelling[0] != ' ') {
@@ -111,8 +111,9 @@ absl::StatusOr<bool> IsWhitespaceInsertionCandidate(
     size_t subnode_index, uint32_t subnode_begin,
     std::optional<absl::Span<const KanjiNumeralSpan>> kanji_numeral_spans =
         std::nullopt) {
-  // Never insert a leading space.
-  if ((node_index == 0 && subnode_index == 0) || subnode_begin == 0) {
+  // Never insert a leading space or inspect past the end of `text`.
+  if ((node_index == 0 && subnode_index == 0) || subnode_begin == 0 ||
+      subnode_begin >= static_cast<uint32_t>(text.size())) {
     return false;
   }
 

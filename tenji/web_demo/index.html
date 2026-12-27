@@ -75,7 +75,30 @@
             <button type="button" id="clear-input-btn" class="tenji-clear-btn" aria-label="Clear input text">Clear</button>
           </div>
           <textarea id="input-form-text" name="input" rows="2" autofocus
+                    data-mcorpus-placeholder="Enter text with mcorpus constraints, e.g. 大阪の[日本橋]{にっぽんばし}に行く"
                     placeholder="日本語のテキストを入力してください…">３月１日は朝からよく晴れている。</textarea>
+          <div id="constraints-bar" class="tenji-constraints-bar">
+            <label class="tenji-constraints-toggle"
+                   title="Enable mcorpus pronunciation constraints">
+              <input type="checkbox" id="mcorpus-input-checkbox" name="format" value="mcorpus">
+              <span>Constraints</span>
+            </label>
+            <div id="mcorpus-helper-bar" class="tenji-constraints-extras tenji-hidden">
+              <span class="tenji-constraints-divider" aria-hidden="true"></span>
+              <span class="tenji-constraints-extras__label">Examples:</span>
+              <div class="tenji-constraints-extras__examples">
+                <button type="button" class="tenji-example-chip"
+                        data-mcorpus-example="大阪の[日本橋]{にっぽんばし}に行く"
+                        title="大阪の[日本橋]{にっぽんばし}に行く">Pronunciation override</button>
+                <button type="button" class="tenji-example-chip"
+                        data-mcorpus-example="どこ{どこ}へ{え}行きます{いきます}か{か}?{sil}"
+                        title="どこ{どこ}へ{え}行きます{いきます}か{か}?{sil}">Full annotation</button>
+              </div>
+              <a class="tenji-constraints-extras__docs"
+                 href="https://github.com/google/mecari/blob/main/mecari/mcorpus/README.md"
+                 target="_blank" rel="noopener noreferrer">format ↗</a>
+            </div>
+          </div>
         </div>
 
         <div class="tenji-composer__footer">
@@ -178,7 +201,7 @@
               </svg>
               <span class="tenji-internals-toggle__text">
                 <span class="tenji-internals-toggle__title">Analysis Internals</span>
-                <span id="internals-summary" class="tenji-internals-toggle__summary">Input normalization, Mecari lattice &amp; whitespace decisions</span>
+                <span id="internals-summary" class="tenji-internals-toggle__summary"></span>
               </span>
             </span>
             <span class="tenji-internals-toggle__cta">
@@ -199,6 +222,33 @@
               <span class="tenji-card__subtitle">Characters rewritten before lattice construction</span>
             </div>
             <div id="normalization-output" class="tenji-norm-body"></div>
+          </section>
+
+          <section id="mcorpus-output-section" class="tenji-card tenji-hidden" aria-label="Annotated">
+            <div class="tenji-card__header">
+              <h2 class="tenji-card__title">Annotated</h2>
+              <a class="tenji-card__link"
+                 href="https://github.com/google/mecari/blob/main/mecari/mcorpus/README.md"
+                 target="_blank" rel="noopener noreferrer">mcorpus format ↗</a>
+            </div>
+            <div class="tenji-mcorpus-output-body">
+              <div id="mcorpus-row" class="tenji-mcorpus-row tenji-hidden">
+                <div class="tenji-mcorpus-row__header">
+                  <span class="tenji-mcorpus-row__label">mcorpus</span>
+                  <button type="button" id="copy-mcorpus-btn" class="tenji-copy-btn tenji-copy-btn--compact"
+                          aria-label="Copy mcorpus output">Copy</button>
+                </div>
+                <pre id="mcorpus-output" class="tenji-mcorpus-pre" lang="ja"></pre>
+              </div>
+              <div id="sentence-text-row" class="tenji-mcorpus-row tenji-hidden">
+                <div class="tenji-mcorpus-row__header">
+                  <span class="tenji-mcorpus-row__label">Plain sentence text</span>
+                  <button type="button" id="copy-sentence-text-btn" class="tenji-copy-btn tenji-copy-btn--compact"
+                          aria-label="Copy plain sentence text">Copy</button>
+                </div>
+                <pre id="sentence-text-output" class="tenji-mcorpus-pre" lang="ja"></pre>
+              </div>
+            </div>
           </section>
         </div>
 

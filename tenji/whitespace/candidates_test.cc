@@ -65,6 +65,20 @@ TEST(GetSubnodeTextOffsetsTest, TwoSubnodesWithSpace) {
               IsOkAndHolds(ElementsAreArray({0, 4, 6})));
 }
 
+TEST(GetSubnodeTextOffsetsTest, LeadingEmptySubnode) {
+  MecariLattice lattice;
+  ABSL_ASSERT_OK(lattice.SetText("東京"));
+  MecariNode& node = *lattice.Insert(0, lattice.text().size());
+  node.subnodes.emplace_back();
+  {
+    auto& subnode = node.subnodes.emplace_back();
+    subnode.set_spelling("東京");
+    subnode.set_pron("とーきょー");
+  }
+  EXPECT_THAT(whitespace_internal::GetSubnodeTextOffsets(lattice.text(), node),
+              IsOkAndHolds(ElementsAreArray({0, 0, 2})));
+}
+
 TEST(IsWhitespaceInsertionCandidateTest, Superscript) {
   MecariLattice lattice;
   ABSL_ASSERT_OK(lattice.SetText("m³"));
@@ -170,6 +184,29 @@ TEST(IsWhitespaceInsertionCandidateTest, InsideMultiSubnodeKanjiNumeral) {
   EXPECT_THAT(IsWhitespaceInsertionCandidate(
                   lattice.text(), absl::Span<const MecariNode* const>(nodes),
                   /*node_index=*/2, /*subnode_index=*/2, /*subnode_begin=*/4),
+              IsOkAndHolds(false));
+}
+
+TEST(IsWhitespaceInsertionCandidateTest, SubnodeBeginAtOrPastTextEnd) {
+  MecariLattice lattice;
+  ABSL_ASSERT_OK(lattice.SetText("あ"));
+  MecariNode& node = *lattice.Insert(0, lattice.text().size());
+  {
+    auto& sub = node.subnodes.emplace_back();
+    sub.set_pron("あ");
+  }
+  {
+    auto& sub = node.subnodes.emplace_back();
+    sub.set_pron("sil");
+  }
+  const MecariNode* const nodes[]{&node};
+  EXPECT_THAT(IsWhitespaceInsertionCandidate(
+                  lattice.text(), absl::Span<const MecariNode* const>(nodes),
+                  /*node_index=*/0, /*subnode_index=*/1, /*subnode_begin=*/1),
+              IsOkAndHolds(false));
+  EXPECT_THAT(IsWhitespaceInsertionCandidate(
+                  lattice.text(), absl::Span<const MecariNode* const>(nodes),
+                  /*node_index=*/0, /*subnode_index=*/1, /*subnode_begin=*/2),
               IsOkAndHolds(false));
 }
 

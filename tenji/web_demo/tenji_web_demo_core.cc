@@ -32,15 +32,20 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/strings/strip.h"
 #include "absl/types/span.h"
 #include "flatbuffers/buffer.h"
 #include "flatbuffers/flatbuffer_builder.h"
 #include "flatbuffers/verifier.h"
 #include "lzma.h"
 #include "mecari/analyzer_diagnostics.h"
+#include "mecari/corpus.pb.h"
+#include "mecari/detokenizer.h"
 #include "mecari/japanese_feature_extractor.lite.fbs.h"
 #include "mecari/japanese_lattice_populator.lite.fbs.h"
+#include "mecari/japanese_mcorpus_format.h"
 #include "mecari/japanese_model_linear_pron_only.lite.fbs.h"
+#include "mecari/japanese_nodes_to_sentence.h"
 #include "mecari/lattice_viz.h"
 #include "mecari/pron_converter/pron_aligner_data.h"
 #include "mecari/pron_type.h"
@@ -218,6 +223,63 @@ absl::Status ValidateWhitespaceModelData(
     }
   }
   return absl::OkStatus();
+}
+
+// Map token boundaries through the same whole-sentence edits used for
+// alignment. Normalizing tokens separately would alter spaces between annotated
+// words.
+absl::StatusOr<mecari::AnnotatedSentence> MapMcorpusConstraints(
+    const mecari::AnnotatedSentence& source, absl::string_view lattice_input,
+    const icu::Edits& edits) {
+  mecari::AnnotatedSentence result;
+  auto it = edits.getFineIterator();
+  size_t source_end = 0;
+  size_t previous_end = 0;
+  for (const mecari::Token& token : source.tokens()) {
+    source_end += token.surface().size();
+    if (token.token_type() == mecari::Token::LITERAL &&
+        mecari_util::StripWhitespace(token.surface()).empty()) {
+      continue;
+    }
+    ABSL_ASSIGN_OR_RETURN(const int mapped_end,
+                          subako_nlp::MapForward(it, source_end));
+    // Leave separators for the following token. A trailing separator has
+    // already been excluded from lattice_input but is still in source_text.
+    const size_t end = std::min<size_t>(mapped_end, lattice_input.size());
+    absl::string_view surface = mecari_util::StripTrailingWhitespace(
+        lattice_input.substr(previous_end, end - previous_end));
+    if (surface.empty()) {
+      if (token.token_type() == mecari::Token::LITERAL) continue;
+      return absl::InvalidArgumentError(
+          "An mcorpus constraint needs text. Annotate a word or punctuation "
+          "instead of an empty or whitespace-only span.");
+    }
+    for (const mecari::Token::PronPart& part : token.pron_parts()) {
+      if (part.pron().empty()) {
+        return absl::InvalidArgumentError(
+            "An mcorpus pronunciation part must be non-empty.");
+      }
+      if (part.pron().size() > std::numeric_limits<uint16_t>::max()) {
+        return absl::InvalidArgumentError(
+            "An mcorpus pronunciation part exceeds the maximum supported "
+            "length.");
+      }
+    }
+    const bool has_preceding_space =
+        previous_end != 0 && surface.front() == ' ';
+    previous_end += surface.size();
+    mecari::Token& mapped = *result.add_tokens();
+    mapped = token;
+    // Compound spans allow internal word boundaries and predict pronunciations
+    // for unannotated text rather than emitting literal '*' placeholders.
+    mapped.set_token_type(mecari::Token::COMPOUND);
+    if (has_preceding_space) {
+      mapped.set_has_preceding_space(true);
+      surface.remove_prefix(1);
+    }
+    mapped.set_surface(surface);
+  }
+  return result;
 }
 
 }  // namespace
@@ -697,7 +759,8 @@ absl::Status TenjiWebDemoEngine::LoadUncompressedPronAlignerBuffer(
 
 absl::StatusOr<WebDemoJapaneseToTenjiResult>
 TenjiWebDemoEngine::ConvertJapaneseToTenji(absl::string_view raw_input,
-                                           bool fine_grained_alignment) const {
+                                           bool fine_grained_alignment,
+                                           bool is_mcorpus) const {
   if (mecari_model_ == nullptr) {
     return absl::FailedPreconditionError("Mecari Tenji model is not loaded.");
   }
@@ -707,9 +770,18 @@ TenjiWebDemoEngine::ConvertJapaneseToTenji(absl::string_view raw_input,
   }
 
   WebDemoJapaneseToTenjiResult result;
+  mecari::AnnotatedSentence raw_annotation;
+  if (is_mcorpus) {
+    ABSL_ASSIGN_OR_RETURN(
+        raw_annotation, mecari::ParseMcorpusSentenceWithRawSurfaces(raw_input));
+    result.source_text = mecari::Detokenize(raw_annotation);
+  } else {
+    result.source_text = std::string(raw_input);
+  }
+
   ABSL_ASSIGN_OR_RETURN(
       result.normalized_text,
-      tenji::NormalizeInput(raw_input, &result.normalization_edits));
+      tenji::NormalizeInput(result.source_text, &result.normalization_edits));
   result.has_normalization_changes =
       static_cast<bool>(result.normalization_edits.hasChanges());
 
@@ -718,6 +790,12 @@ TenjiWebDemoEngine::ConvertJapaneseToTenji(absl::string_view raw_input,
   // reattached by `JapaneseToKanaForTenjiFromMecariPath`.
   const absl::string_view lattice_input =
       mecari_util::StripTrailingWhitespace(result.normalized_text);
+  mecari::AnnotatedSentence annotation;
+  if (is_mcorpus) {
+    ABSL_ASSIGN_OR_RETURN(annotation,
+                          MapMcorpusConstraints(raw_annotation, lattice_input,
+                                                result.normalization_edits));
+  }
   icu::Edits ja_to_ascii_kana_edits = result.normalization_edits;
   std::string ascii_spaced_kana;
 
@@ -726,13 +804,71 @@ TenjiWebDemoEngine::ConvertJapaneseToTenji(absl::string_view raw_input,
   } else {
     mecari::AnalyzerDiagnostics diagnostics;
     tenji::MecariLattice lattice(/*debug=*/true);
-    ABSL_ASSIGN_OR_RETURN(
-        std::vector<tenji::MecariNode*> best_path,
-        mecari_model_->analyzer.Analyze(lattice_input, &lattice, &diagnostics));
+    ABSL_ASSIGN_OR_RETURN(std::vector<tenji::MecariNode*> best_path,
+                          is_mcorpus
+                              ? mecari_model_->analyzer.Analyze(
+                                    annotation, &lattice, &diagnostics)
+                              : mecari_model_->analyzer.Analyze(
+                                    lattice_input, &lattice, &diagnostics));
     ABSL_RETURN_IF_ERROR(mecari_model_->analyzer.PredictAccents(
         &lattice, best_path, &diagnostics));
     result.lattice_json =
         mecari::LatticeToVizJson(lattice, absl::MakeConstSpan(best_path));
+    result.sentence_text = std::string(lattice.utf8_text());
+
+    mecari::AnnotatedSentence sentence;
+    ABSL_RETURN_IF_ERROR(mecari::PopulateAnalyzerResult(
+        lattice.text(), best_path, &sentence, /*use_oracle_accent=*/false));
+    for (int i = 0; i < sentence.tokens_size(); ++i) {
+      mecari::Token& token = *sentence.mutable_tokens(i);
+      const absl::string_view trimmed =
+          mecari_util::StripLeadingWhitespace(token.surface());
+      if (trimmed.size() != token.surface().size()) {
+        if (i > 0) {
+          token.set_has_preceding_space(true);
+        }
+        token.set_surface(std::string(trimmed));
+      }
+      if (i == 0) {
+        token.set_has_preceding_space(false);
+      }
+    }
+    ABSL_ASSIGN_OR_RETURN(const std::string mcorpus_line,
+                          mecari::SerializeMcorpusLine(sentence));
+    result.mcorpus = absl::StripSuffix(mcorpus_line, "\n");
+
+    // An inserted constraint node following a line break, full-width space, or
+    // multiple spaces can include leading whitespace in its surface. Move that
+    // whitespace out of `surface()` (keeping `begin()` intact) so Tenji
+    // preserves it in `spaced_kana` and `tenji` and does not insert a duplicate
+    // space before it.
+    std::vector<tenji::MecariNode> cleaned_nodes;
+    std::vector<const tenji::MecariNode*> tenji_path;
+    tenji_path.reserve(best_path.size());
+    size_t needs_clean_count = 0;
+    for (const tenji::MecariNode* node : best_path) {
+      const absl::string_view trimmed =
+          mecari_util::StripLeadingWhitespace(node->surface());
+      if (!trimmed.empty() && trimmed.size() != node->surface().size()) {
+        ++needs_clean_count;
+      }
+    }
+    cleaned_nodes.reserve(needs_clean_count);
+    for (const tenji::MecariNode* node : best_path) {
+      const absl::string_view trimmed =
+          mecari_util::StripLeadingWhitespace(node->surface());
+      if (!trimmed.empty() && trimmed.size() != node->surface().size()) {
+        tenji::MecariNode& copy =
+            cleaned_nodes.emplace_back(trimmed, node->begin(), node->end());
+        copy.subnodes = node->subnodes;
+        copy.attribute = node->attribute;
+        copy.tags_mask = node->tags_mask;
+        copy.semiotic_type = node->semiotic_type;
+        tenji_path.push_back(&copy);
+      } else {
+        tenji_path.push_back(node);
+      }
+    }
 
     const mecari::japanese_pron_aligner::PronAlignerData* aligner_ptr =
         (fine_grained_alignment && pron_aligner_ != nullptr)
@@ -741,7 +877,7 @@ TenjiWebDemoEngine::ConvertJapaneseToTenji(absl::string_view raw_input,
     ABSL_ASSIGN_OR_RETURN(
         ascii_spaced_kana,
         tenji::JapaneseToKanaForTenjiFromMecariPath<tenji::MecariNode>(
-            lattice.text(), absl::MakeConstSpan(best_path),
+            lattice.text(), absl::MakeConstSpan(tenji_path),
             whitespace_model_->model, &result.whitespace_diagnostics,
             aligner_ptr, &ja_to_ascii_kana_edits,
             absl::string_view(result.normalized_text)
