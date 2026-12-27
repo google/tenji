@@ -91,6 +91,26 @@ bool IsPureSubMyriadKanjiNumeral(absl::string_view surface) {
   return true;
 }
 
+std::optional<std::pair<absl::string_view, absl::string_view>>
+SplitPureSubMyriadKanjiDecimal(absl::string_view surface) {
+  constexpr absl::string_view kMiddleDot = "・";
+  const size_t dot_pos = surface.find(kMiddleDot);
+  if (dot_pos == absl::string_view::npos) return std::nullopt;
+  const absl::string_view int_part = surface.substr(0, dot_pos);
+  const absl::string_view frac_part =
+      surface.substr(dot_pos + kMiddleDot.size());
+  if (frac_part.empty() || !IsPureSubMyriadKanjiNumeral(int_part)) {
+    return std::nullopt;
+  }
+  for (absl::string_view s = frac_part; !s.empty();) {
+    if (KanjiDigitValue(subako_nlp::UnsafeConsumeFirstUtf8CodePoint(&s)) ==
+        -1) {
+      return std::nullopt;
+    }
+  }
+  return std::pair<absl::string_view, absl::string_view>{int_part, frac_part};
+}
+
 bool IsAsciiNumericSurface(absl::string_view surface) {
   bool has_digit = false;
   while (!surface.empty()) {
@@ -108,6 +128,8 @@ bool IsAsciiNumericSurface(absl::string_view surface) {
 bool IsConvertibleSemioticType(JapaneseSemioticType type) {
   switch (type) {
     case JapaneseSemioticType::INTEGER:
+    case JapaneseSemioticType::DECIMAL:
+    case JapaneseSemioticType::DECIMAL_S:
     case JapaneseSemioticType::DIGITS:
     case JapaneseSemioticType::DIGITS_S:
     case JapaneseSemioticType::DIGITS_ZERO_REI:
@@ -318,6 +340,57 @@ std::optional<KanjiNumeralSpan> TryConvertSemioticKanjiNode(
     return std::nullopt;
   }
 
+  if (node.semiotic_type == JapaneseSemioticType::DECIMAL ||
+      node.semiotic_type == JapaneseSemioticType::DECIMAL_S) {
+    const std::optional<std::pair<absl::string_view, absl::string_view>> parts =
+        SplitPureSubMyriadKanjiDecimal(node.surface);
+    if (!parts.has_value()) return std::nullopt;
+    const auto [int_part, frac_part] = *parts;
+
+    absl::string_view int_rest = int_part;
+    const bool int_starts_with_power =
+        KanjiSubMyriadPower(
+            subako_nlp::UnsafeConsumeFirstUtf8CodePoint(&int_rest)) != -1;
+    bool int_has_power = int_starts_with_power;
+    while (!int_has_power && !int_rest.empty()) {
+      if (KanjiSubMyriadPower(
+              subako_nlp::UnsafeConsumeFirstUtf8CodePoint(&int_rest)) != -1) {
+        int_has_power = true;
+      }
+    }
+    if (int_starts_with_power && i > 0 && !node.has_leading_whitespace &&
+        (IsAsciiNumericSurface(nodes[i - 1].surface) ||
+         IsIndefiniteQuantifierPrefix(nodes[i - 1]))) {
+      return std::nullopt;
+    }
+
+    std::string int_ascii;
+    if (int_has_power) {
+      const std::optional<int> parsed = ParseSubMyriadKanjiNumeral(int_part);
+      if (!parsed.has_value()) return std::nullopt;
+      int_ascii = absl::StrCat(*parsed);
+    } else {
+      for (absl::string_view s = int_part; !s.empty();) {
+        const int d =
+            KanjiDigitValue(subako_nlp::UnsafeConsumeFirstUtf8CodePoint(&s));
+        int_ascii.push_back(static_cast<char>('0' + d));
+      }
+    }
+    std::string frac_ascii;
+    for (absl::string_view s = frac_part; !s.empty();) {
+      const int d =
+          KanjiDigitValue(subako_nlp::UnsafeConsumeFirstUtf8CodePoint(&s));
+      frac_ascii.push_back(static_cast<char>('0' + d));
+    }
+    return KanjiNumeralSpan{
+        .begin_node = i,
+        .end_node = i + 1,
+        .digits = absl::StrCat(int_ascii, ".", frac_ascii),
+        .is_ichiban = false,
+        .is_positional = !int_has_power,
+    };
+  }
+
   absl::string_view rest = node.surface;
   const bool starts_with_power =
       KanjiSubMyriadPower(subako_nlp::UnsafeConsumeFirstUtf8CodePoint(&rest)) !=
@@ -447,8 +520,13 @@ std::vector<KanjiNumeralSpan> FindKanjiNumeralSpansFromNodeViews(
   size_t i = 0;
   while (i < nodes.size()) {
     // 1. Semiotic pure sub-myriad Kanji numeral node populated by Mecari.
-    if (IsConvertibleSemioticType(nodes[i].semiotic_type) &&
-        IsPureSubMyriadKanjiNumeral(nodes[i].surface)) {
+    const JapaneseSemioticType type = nodes[i].semiotic_type;
+    const bool is_semiotic_decimal = type == JapaneseSemioticType::DECIMAL ||
+                                     type == JapaneseSemioticType::DECIMAL_S;
+    if (IsConvertibleSemioticType(type) &&
+        (is_semiotic_decimal
+             ? SplitPureSubMyriadKanjiDecimal(nodes[i].surface).has_value()
+             : IsPureSubMyriadKanjiNumeral(nodes[i].surface))) {
       if (std::optional<KanjiNumeralSpan> span =
               TryConvertSemioticKanjiNode(nodes, i);
           span.has_value()) {

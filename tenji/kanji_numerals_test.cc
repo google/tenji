@@ -253,6 +253,73 @@ TEST(FindKanjiNumeralSpansTest, SemioticKanjiNodes) {
       ElementsAre(KanjiNumeralSpan{0, 1, "3000", false, false}));
 }
 
+TEST(FindKanjiNumeralSpansTest, SemioticKanjiDecimals) {
+  EXPECT_THAT(
+      FindSpansFromSpecs(
+          "一・五",
+          {{"一・五", {"いっ", "てん", "ご"}, JapaneseSemioticType::DECIMAL}}),
+      ElementsAre(KanjiNumeralSpan{0, 1, "1.5", false, true}));
+  EXPECT_THAT(FindSpansFromSpecs("六十六・五",
+                                 {{"六十六・五",
+                                   {"ろく", "じゅー", "ろく", "てん", "ご"},
+                                   JapaneseSemioticType::DECIMAL}}),
+              ElementsAre(KanjiNumeralSpan{0, 1, "66.5", false, false}));
+  EXPECT_THAT(
+      FindSpansFromSpecs("二三・〇", {{"二三・〇",
+                                       {"に", "じゅー", "さん", "てん", "ぜろ"},
+                                       JapaneseSemioticType::DECIMAL}}),
+      ElementsAre(KanjiNumeralSpan{0, 1, "23.0", false, true}));
+  EXPECT_THAT(
+      FindSpansFromSpecs("〇・三四%", {{"〇・三四",
+                                        {"れい", "てん", "さん", "よん"},
+                                        JapaneseSemioticType::DECIMAL},
+                                       {"%", {"ぱーせんと"}}}),
+      ElementsAre(KanjiNumeralSpan{0, 1, "0.34", false, true}));
+  EXPECT_THAT(
+      FindSpansFromSpecs("〇・〇五", {{"〇・〇五",
+                                       {"れい", "てん", "れい", "ご"},
+                                       JapaneseSemioticType::DECIMAL_S}}),
+      ElementsAre(KanjiNumeralSpan{0, 1, "0.05", false, true}));
+  EXPECT_THAT(FindSpansFromSpecs("二・〇二八",
+                                 {{"二・〇二八",
+                                   {"にー", "てん", "ぜろ", "にー", "はち"},
+                                   JapaneseSemioticType::DECIMAL}}),
+              ElementsAre(KanjiNumeralSpan{0, 1, "2.028", false, true}));
+  EXPECT_THAT(FindSpansFromSpecs("二千九百五十七・一四",
+                                 {{"二千九百五十七・一四",
+                                   {"にせん", "きゅーひゃく", "ご", "じゅー",
+                                    "なな", "てん", "いち", "よん"},
+                                   JapaneseSemioticType::DECIMAL}}),
+              ElementsAre(KanjiNumeralSpan{0, 1, "2957.14", false, false}));
+
+  // Non-decimal split path for event names keeps separate integer spans.
+  EXPECT_THAT(FindSpansFromSpecs(
+                  "二・二六事件",
+                  {{"二", {"に"}, JapaneseSemioticType::INTEGER},
+                   {"・", {"sil-s"}},
+                   {"二六", {"にー", "ろく"}, JapaneseSemioticType::DIGITS},
+                   {"事件", {"じけん"}}}),
+              ElementsAre(KanjiNumeralSpan{0, 1, "2", false, true},
+                          KanjiNumeralSpan{2, 3, "26", false, true}));
+
+  // ASCII decimals and invalid/non-numeric decimal forms are not converted.
+  EXPECT_THAT(
+      FindSpansFromSpecs(
+          "1.5",
+          {{"1.5", {"いっ", "てん", "ご"}, JapaneseSemioticType::DECIMAL}}),
+      IsEmpty());
+  EXPECT_THAT(FindSpansFromSpecs("一・十五", {{"一・十五",
+                                               {"いっ", "てん", "じゅー", "ご"},
+                                               JapaneseSemioticType::DECIMAL}}),
+              IsEmpty());
+  EXPECT_THAT(
+      FindSpansFromSpecs(
+          "一・五余",
+          {{"一・五", {"いっ", "てん", "ご"}, JapaneseSemioticType::DECIMAL},
+           {"余", {"よ"}}}),
+      IsEmpty());
+}
+
 TEST(FindKanjiNumeralSpansTest, SemioticKunyomiAndNonNumericExceptions) {
   // Kun'yomi dates and counter sandhi on semiotic INTEGER nodes stay in kana.
   EXPECT_THAT(FindSpansFromSpecs(

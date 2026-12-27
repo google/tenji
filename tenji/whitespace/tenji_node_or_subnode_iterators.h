@@ -81,7 +81,7 @@ class TenjiNodeOrSubNodeIterator {
   // temporary object, which is then immediately destroyed.
   // Returning by value is allowed since C++20;
   using reference = value_type;
-  using pointer = nullptr_t;
+  using pointer = std::nullptr_t;
 
   using difference_type = std::ptrdiff_t;
 

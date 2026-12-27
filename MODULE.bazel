@@ -101,7 +101,7 @@ git_override(
 
 git_override(
     module_name = "mecari",
-    commit = "ff0b7ea4807b7977d67d478d5ace3a0b55405b19",
+    commit = "b5e9c9445617e23acef3c295ce03df6b96ac4de4",
     remote = "https://github.com/google/mecari.git",
 )
 
