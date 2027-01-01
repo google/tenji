@@ -67,11 +67,12 @@ absl::StatusOr<std::vector<TsvEntry>> ReadTenjiTsv(absl::string_view filename) {
   std::vector<TsvEntry> entries;
   ABSL_ASSIGN_OR_RETURN(
       std::unique_ptr<mecari::filesystem::ReadableFile> file,
-      mecari::filesystem::NewReadableFileAsStatusOr(filename,
-                                                    /*is_binary=*/true));
+      mecari::filesystem::NewReadableFile(filename, /*is_binary=*/true));
   size_t line_num = 0;
   std::string raw_line;
-  while (file->ReadLine(&raw_line)) {
+  while (true) {
+    ABSL_ASSIGN_OR_RETURN(const bool has_line, file->ReadLine(raw_line));
+    if (!has_line) break;
     const absl::string_view line = absl::StripSuffix(raw_line, "\r");
     ++line_num;
     if (line_num == 1) continue;  // skip header
@@ -98,7 +99,6 @@ absl::StatusOr<std::vector<TsvEntry>> ReadTenjiTsv(absl::string_view filename) {
         .flags = flags,
     });
   }
-  ABSL_RETURN_IF_ERROR(file->status());
   return entries;
 }
 

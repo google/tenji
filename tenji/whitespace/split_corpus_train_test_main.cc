@@ -21,6 +21,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/algorithm/container.h"
@@ -32,7 +33,6 @@
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "gloop/base/init_google.h"
-#include "gloop/util/status/ret_check.h"
 #include "mecari/filesystem.h"
 #include "tenji/whitespace/corpus.h"
 #include "tenji/whitespace/corpus_io.h"
@@ -90,12 +90,16 @@ absl::Status Run(absl::string_view input_path,
 
   ABSL_ASSIGN_OR_RETURN(
       std::unique_ptr<mecari::filesystem::WritableFile> out_train,
-      mecari::filesystem::NewWritableFileAsStatusOr(train_output_path,
-                                                    /*is_binary=*/true));
-  ABSL_ASSIGN_OR_RETURN(
-      std::unique_ptr<mecari::filesystem::WritableFile> out_test,
-      mecari::filesystem::NewWritableFileAsStatusOr(test_output_path,
-                                                    /*is_binary=*/true));
+      mecari::filesystem::NewWritableFile(train_output_path,
+                                          /*is_binary=*/true));
+  auto out_test_or = mecari::filesystem::NewWritableFile(test_output_path,
+                                                         /*is_binary=*/true);
+  if (!out_test_or.ok()) {
+    out_train->Close().IgnoreError();
+    return out_test_or.status();
+  }
+  std::unique_ptr<mecari::filesystem::WritableFile> out_test =
+      *std::move(out_test_or);
 
   size_t set_idx = 0;
   for (size_t i = 0; i < n; ++i) {
@@ -107,10 +111,18 @@ absl::Status Run(absl::string_view input_path,
       out_file = out_train.get();
     }
     const std::string serialized(ExampleToCord(corpus.examples[i]));
-    RET_CHECK(out_file->WriteString(serialized))
-        << "Failed to write example to output file: " << out_file->status();
+    const absl::Status write_status = out_file->Write(serialized);
+    if (!write_status.ok()) {
+      out_train->Close().IgnoreError();
+      out_test->Close().IgnoreError();
+    }
+    ABSL_RETURN_IF_ERROR(write_status)
+        << "Failed to write example to output file";
   }
-  return absl::OkStatus();
+  const absl::Status train_close_status = out_train->Close();
+  const absl::Status test_close_status = out_test->Close();
+  ABSL_RETURN_IF_ERROR(train_close_status);
+  return test_close_status;
 }
 
 }  // namespace tenji

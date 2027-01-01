@@ -38,11 +38,12 @@ absl::StatusOr<Corpus> LoadCorpus(absl::string_view input_path) {
   Corpus corpus{.filename = std::string(input_path)};
   ABSL_ASSIGN_OR_RETURN(
       std::unique_ptr<mecari::filesystem::ReadableFile> input_file,
-      mecari::filesystem::NewReadableFileAsStatusOr(input_path,
-                                                    /*is_binary=*/true));
+      mecari::filesystem::NewReadableFile(input_path, /*is_binary=*/true));
   size_t line_num = 0;
   std::string line;
-  while (input_file->ReadLine(&line)) {
+  while (true) {
+    ABSL_ASSIGN_OR_RETURN(const bool has_line, input_file->ReadLine(line));
+    if (!has_line) break;
     ++line_num;
     switch (line_num % 2) {
       case 1:
@@ -64,7 +65,6 @@ absl::StatusOr<Corpus> LoadCorpus(absl::string_view input_path) {
         break;
     }
   }
-  ABSL_RETURN_IF_ERROR(input_file->status());
   return corpus;
 }
 

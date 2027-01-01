@@ -88,7 +88,6 @@ cc_binary(
         "@abseil-cpp//absl/strings:string_view",
         "@abseil-cpp//absl/types:span",
         "@gloop//gloop/base:init_google",
-        "@gloop//gloop/util/status:ret_check",
         "@mecari//mecari:filesystem",
     ],
 )
