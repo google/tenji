@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "absl/log/check.h"
 #include "absl/status/status.h"
@@ -180,21 +181,48 @@ void UpdateEdits(
     output.remove_prefix(common_prefix.size());
   }
   if (pron_aligner_data != nullptr) {
+    const absl::string_view mid_input =
+        input.substr(0, input.size() - common_suffix.size());
+    const absl::string_view mid_output =
+        output.substr(0, output.size() - common_suffix.size());
     mecari::japanese_pron_aligner::PronAlignment alignment =
-        mecari::japanese_pron_aligner::GetPronAlignment(
-            input.substr(0, input.size() - common_suffix.size()),
-            output.substr(0, output.size() - common_suffix.size()),
-            *pron_aligner_data);
+        mecari::japanese_pron_aligner::GetPronAlignment(mid_input, mid_output,
+                                                        *pron_aligner_data);
 
-    // Alignment doesn't work well for jukujikun, so we apply some exceptions.
-    mecari::japanese_pron_converter::RewriteAlignmentWithExceptions(&alignment);
-
+    std::vector<size_t> orig_pron_sizes;
+    orig_pron_sizes.reserve(alignment.size());
     for (const auto& [surface, pron] : alignment) {
-      if (surface == pron) {
+      orig_pron_sizes.push_back(pron.size());
+    }
+    std::vector<bool> keep_as_is;
+    // Alignment doesn't work well for jukujikun, so we apply some exceptions.
+    // Keep original `output` byte lengths because `output` itself is not
+    // rewritten here and fuzzy matches can change code-point length.
+    mecari::japanese_pron_converter::RewriteAlignmentWithExceptions(
+        &alignment, &keep_as_is,
+        mecari::japanese_pron_converter::PronExceptionMode::kForTenji);
+
+    CHECK_EQ(alignment.size(), orig_pron_sizes.size());
+    CHECK_EQ(keep_as_is.size(), alignment.size());
+    size_t output_offset = 0;
+    for (size_t i = 0; i < alignment.size();) {
+      size_t pron_size = orig_pron_sizes[i];
+      size_t j = i + 1;
+      if (keep_as_is[i]) {
+        while (j < alignment.size() && keep_as_is[j] &&
+               alignment[j].first.empty() && alignment[j].second.empty()) {
+          pron_size += orig_pron_sizes[j];
+          ++j;
+        }
+      }
+      const absl::string_view surface = alignment[i].first;
+      if (surface == mid_output.substr(output_offset, pron_size)) {
         edits.addUnchanged(surface.size());
       } else {
-        edits.addReplace(surface.size(), pron.size());
+        edits.addReplace(surface.size(), pron_size);
       }
+      output_offset += pron_size;
+      i = j;
     }
   } else {
     edits.addReplace(input.size() - common_suffix.size(),
